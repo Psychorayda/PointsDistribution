@@ -28,6 +28,51 @@
       : number.toLocaleString("zh-CN");
   };
 
+  const formatQty = (value) => {
+    if (value === null || value === undefined || value === "") {
+      return "—";
+    }
+    const number = Number(value);
+    return Number.isNaN(number)
+      ? String(value)
+      : number.toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+  };
+
+  const formatSignedQty = (value) => {
+    if (value === null || value === undefined || value === "") {
+      return "—";
+    }
+    const number = Number(value);
+    if (Number.isNaN(number)) {
+      return String(value);
+    }
+    const sign = number > 0 ? "+" : "";
+    return (
+      sign +
+      number.toLocaleString("zh-CN", { maximumFractionDigits: 6 })
+    );
+  };
+
+  const formatShare = (value) => {
+    if (value === null || value === undefined || value === "") {
+      return "—";
+    }
+    const number = Number(value);
+    return Number.isNaN(number) ? String(value) : `${number.toFixed(1)}%`;
+  };
+
+  const formatDeltaPct = (value) => {
+    if (value === null || value === undefined || value === "") {
+      return "—";
+    }
+    const number = Number(value);
+    if (Number.isNaN(number)) {
+      return String(value);
+    }
+    const sign = number > 0 ? "+" : "";
+    return `${sign}${number.toFixed(1)}%`;
+  };
+
   const formatText = (value) =>
     value === null || value === undefined || value === ""
       ? "—"
@@ -701,6 +746,215 @@
         { label: "GIS纬度", value: formatText(item.gis_lat), mono: true },
       ],
     },
+    inventory: {
+      key: "inventory",
+      label: "商品库存",
+      apiBase: "/api/inventory",
+      uploadEndpoint: "/api/inventory/upload",
+      queryEndpoint: (versionId) =>
+        `/api/inventory/versions/${versionId}/records/query`,
+      reviewEndpoint: (recordId) =>
+        `/api/inventory/records/${recordId}/review`,
+      exportEndpoint: (versionId) =>
+        `/api/inventory/versions/${versionId}/export`,
+      searchPlaceholder: "搜索卷烟编码或名称",
+      uploadTitle: "上传库存数据",
+      uploadHint: "点击选择或拖入 .xlsx 文件",
+      uploadNote: "上传后需选择本次库存版本日期",
+      emptyText: "请先上传一个库存查询导出文件",
+      needsDate: true,
+      history: true,
+      minWidth: 1120,
+      titleOf: (item) => item.name || "未命名商品",
+      subtitleOf: (item) =>
+        `编码 ${item.code || "—"} · 原表第 ${item.row_no} 行`,
+      filters: [
+        { key: "status", label: "全部状态", options: STATUS_OPTIONS },
+      ],
+      columns: [
+        {
+          key: "row_no",
+          label: "序号",
+          sort: "row_no",
+          className: "num",
+          width: 62,
+          format: (value) => String(value),
+        },
+        {
+          key: "code",
+          label: "卷烟编码",
+          sort: "code",
+          className: "mono",
+          width: 128,
+          format: formatText,
+        },
+        {
+          key: "name",
+          label: "卷烟名称",
+          sort: "name",
+          className: "name-cell",
+          width: 250,
+          format: formatText,
+        },
+        {
+          key: "qty",
+          label: "总可用数（箱）",
+          sort: "qty",
+          className: "num",
+          width: 140,
+          format: formatQty,
+        },
+        {
+          key: "rank",
+          label: "排名",
+          sort: "rank",
+          className: "num",
+          width: 70,
+          format: (value) => (value === null || value === undefined ? "—" : String(value)),
+        },
+        {
+          key: "share_pct",
+          label: "占比",
+          sort: "share_pct",
+          className: "num",
+          width: 80,
+          format: formatShare,
+        },
+        {
+          key: "prev_qty",
+          label: "上期库存",
+          sort: "prev_qty",
+          className: "num",
+          width: 118,
+          format: formatQty,
+        },
+        {
+          key: "delta",
+          label: "变化量",
+          sort: "delta",
+          className: "num",
+          width: 118,
+          type: "delta",
+          format: (value, item) => {
+            if (item.is_new) {
+              return "新增";
+            }
+            if (!item.has_prev) {
+              return "—";
+            }
+            return formatSignedQty(value);
+          },
+        },
+        {
+          key: "delta_pct",
+          label: "变化率",
+          sort: "delta_pct",
+          className: "num",
+          width: 96,
+          type: "delta",
+          format: (value, item) => {
+            if (item.is_new) {
+              return "—";
+            }
+            if (!item.has_prev) {
+              return "—";
+            }
+            return formatDeltaPct(value);
+          },
+        },
+        {
+          key: "status",
+          label: "状态",
+          sort: "review_status",
+          className: "col-status",
+          width: 94,
+          type: "status",
+        },
+      ],
+      summaryCards: (summary) => {
+        const hasPrev = Boolean(summary.prev_version_key);
+        const delta = summary.delta_total;
+        return [
+          {
+            label: "总库存（箱）",
+            value: formatQty(summary.total_qty),
+            tone: "blue",
+            hint: "全部 SKU 可用库存合计",
+          },
+          {
+            label: "SKU 数量",
+            value: summary.sku_count ?? summary.total_rows,
+            tone: "",
+            hint: "有库存的商品数",
+          },
+          {
+            label: "较上期净变化",
+            value: hasPrev ? formatSignedQty(delta) : "—",
+            tone: !hasPrev
+              ? "gray"
+              : delta > 0
+                ? "red"
+                : delta < 0
+                  ? "green"
+                  : "gray",
+            hint: hasPrev
+              ? `对比 ${formatVersion(summary.prev_version_key)}`
+              : "暂无上期版本",
+          },
+          {
+            label: "新增 SKU",
+            value: hasPrev ? summary.new_sku_count : "—",
+            tone: "blue",
+            hint: "上期无、本期有",
+          },
+          {
+            label: "断货 / 消失",
+            value: hasPrev ? summary.removed_sku_count : "—",
+            tone: "gray",
+            hint: "上期有、本期无",
+          },
+        ];
+      },
+      detailFields: (item) => [
+        { label: "卷烟编码", value: formatText(item.code), mono: true },
+        {
+          label: "总可用数（箱）",
+          value: formatQty(item.qty),
+        },
+        { label: "卷烟名称", value: formatText(item.name), wide: true },
+        {
+          label: "当前排名",
+          value:
+            item.rank === null || item.rank === undefined
+              ? "—"
+              : `第 ${item.rank} 名`,
+        },
+        { label: "库存占比", value: formatShare(item.share_pct) },
+        {
+          label: "上期库存",
+          value: item.has_prev
+            ? item.is_new
+              ? "上期无"
+              : formatQty(item.prev_qty)
+            : "暂无上期版本",
+        },
+        {
+          label: "变化量（箱）",
+          value: item.is_new
+            ? "新增"
+            : item.has_prev
+              ? formatSignedQty(item.delta)
+              : "—",
+        },
+        {
+          label: "变化率",
+          value:
+            item.has_prev && !item.is_new
+              ? formatDeltaPct(item.delta_pct)
+              : "—",
+        },
+      ],
+    },
   };
 
   const state = {
@@ -720,6 +974,7 @@
   let deleteTarget = null;
   let toastTimer = null;
   let uploading = false;
+  let pendingUploadFile = null;
 
   const $ = (id) => document.getElementById(id);
   const els = {
@@ -755,10 +1010,15 @@
     confirmText: $("confirmText"),
     confirmCancel: $("confirmCancel"),
     confirmDelete: $("confirmDelete"),
+    dateOverlay: $("dateOverlay"),
+    dateInput: $("dateInput"),
+    dateCancel: $("dateCancel"),
+    dateConfirm: $("dateConfirm"),
     toast: $("toast"),
     moduleButtons: Array.from(document.querySelectorAll(".module-btn")),
     uploadTitle: document.querySelector("#uploadTrigger .upload-title"),
     uploadHint: document.querySelector("#uploadTrigger .upload-hint"),
+    uploadNote: document.querySelector("#uploadTrigger .upload-note"),
   };
 
   const TRASH_ICON = `
@@ -903,6 +1163,8 @@
       button.setAttribute("aria-selected", active ? "true" : "false");
     }
     els.searchInput.placeholder = config().searchPlaceholder;
+    els.uploadNote.textContent =
+      config().uploadNote || "按文件名时间戳自动生成版本";
     document.title = `${config().label} · 数据管理`;
     setUploading(false);
   }
@@ -965,6 +1227,7 @@
 
     closeDrawer();
     closeConfirm();
+    closeDateModal();
     updateModuleUI();
     renderTableHead();
     renderVersions();
@@ -1035,6 +1298,8 @@
         chips.append(miniChip(`区县 ${version.district_count}`));
       } else if (state.module === "archive") {
         chips.append(miniChip(`市场部 ${version.market_dept_count}`));
+      } else if (state.module === "inventory") {
+        chips.append(miniChip(`库存 ${formatQty(version.total_qty)} 箱`));
       } else {
         chips.append(miniChip(`厂家 ${version.manufacturer_count}`));
       }
@@ -1370,6 +1635,25 @@
           ? column.format(item[column.key], item)
           : formatText(item[column.key]);
         td.append(chip);
+      } else if (column.type === "delta") {
+        const value = item[column.key];
+        const span = document.createElement("span");
+        span.textContent = column.format
+          ? column.format(value, item)
+          : formatText(value);
+        const numeric = Number(value);
+        if (item.is_new && column.key === "delta") {
+          span.className = "delta-new";
+        } else if (value === null || value === undefined) {
+          span.className = "delta-flat";
+        } else if (numeric > 0) {
+          span.className = "delta-up";
+        } else if (numeric < 0) {
+          span.className = "delta-down";
+        } else {
+          span.className = "delta-flat";
+        }
+        td.append(span);
       } else {
         const raw = item[column.key];
         td.textContent = column.format
@@ -1439,6 +1723,110 @@
 
     wrapper.append(labelElement, valueElement);
     return wrapper;
+  }
+
+  function buildHistoryBox(code) {
+    const box = document.createElement("div");
+    box.className = "history-box";
+
+    const title = document.createElement("div");
+    title.className = "history-title";
+    title.textContent = "历史库存趋势";
+
+    const body = document.createElement("div");
+    body.className = "history-body";
+    body.textContent = "正在加载历史版本…";
+
+    const caption = document.createElement("div");
+    caption.className = "history-caption";
+
+    box.append(title, body, caption);
+
+    api(`${config().apiBase}/history?code=${encodeURIComponent(code)}`)
+      .then((points) => renderHistory(body, caption, points || []))
+      .catch(() => {
+        body.textContent = "历史数据加载失败";
+      });
+
+    return box;
+  }
+
+  function renderHistory(body, caption, points) {
+    const series = points.filter(
+      (point) => point.qty !== null && point.qty !== undefined
+    );
+    body.replaceChildren();
+    caption.textContent = "";
+
+    if (series.length < 2) {
+      body.textContent = "暂无可对比的历史版本（至少需要 2 个版本）";
+      return;
+    }
+
+    const width = 460;
+    const height = 78;
+    const padX = 10;
+    const padY = 12;
+    const values = series.map((point) => Number(point.qty));
+    const min = Math.min(...values);
+    const max = Math.max(...values);
+    const span = max - min || 1;
+
+    const coords = values.map((value, index) => {
+      const x = padX + (index * (width - padX * 2)) / (series.length - 1);
+      const y =
+        height - padY - ((value - min) / span) * (height - padY * 2);
+      return [x, y];
+    });
+
+    const svgNS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(svgNS, "svg");
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.setAttribute("class", "sparkline");
+    svg.setAttribute("role", "img");
+    svg.setAttribute(
+      "aria-label",
+      `库存从 ${formatQty(values[0])} 箱变化到 ` +
+        `${formatQty(values[values.length - 1])} 箱`
+    );
+
+    const polyline = document.createElementNS(svgNS, "polyline");
+    polyline.setAttribute(
+      "points",
+      coords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")
+    );
+    polyline.setAttribute("fill", "none");
+    polyline.setAttribute("stroke", "#2563eb");
+    polyline.setAttribute("stroke-width", "2");
+    polyline.setAttribute("stroke-linejoin", "round");
+    polyline.setAttribute("stroke-linecap", "round");
+    svg.append(polyline);
+
+    coords.forEach(([x, y], index) => {
+      const circle = document.createElementNS(svgNS, "circle");
+      circle.setAttribute("cx", x.toFixed(1));
+      circle.setAttribute("cy", y.toFixed(1));
+      circle.setAttribute("r", index === coords.length - 1 ? "3.2" : "2.2");
+      circle.setAttribute(
+        "fill",
+        index === coords.length - 1 ? "#1d4ed8" : "#93c5fd"
+      );
+      const pointTitle = document.createElementNS(svgNS, "title");
+      pointTitle.textContent =
+        `${series[index].version_key}：${formatQty(values[index])} 箱`;
+      circle.append(pointTitle);
+      svg.append(circle);
+    });
+
+    body.append(svg);
+
+    const first = series[0];
+    const last = series[series.length - 1];
+    caption.textContent =
+      `${first.version_key} ${formatQty(values[0])} 箱 → ` +
+      `${last.version_key} ${formatQty(values[values.length - 1])} 箱 · ` +
+      `共 ${series.length} 个版本 · 最低 ${formatQty(min)} / ` +
+      `最高 ${formatQty(max)}`;
   }
 
   function openDrawer(item) {
@@ -1536,7 +1924,11 @@
       anomalyBox.append(actions);
     }
 
-    els.drawerBody.append(grid, anomalyBox);
+    els.drawerBody.append(grid);
+    if (config().history && item.code) {
+      els.drawerBody.append(buildHistoryBox(item.code));
+    }
+    els.drawerBody.append(anomalyBox);
     els.drawerOverlay.classList.remove("hidden");
     els.drawerClose.focus();
   }
@@ -1644,7 +2036,42 @@
 
   // ---------- upload ----------
 
-  async function uploadFile(file) {
+  function todayValue() {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = String(now.getMonth() + 1).padStart(2, "0");
+    const day = String(now.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+
+  function openDateModal(file) {
+    pendingUploadFile = file;
+    els.dateInput.value = todayValue();
+    els.dateOverlay.classList.remove("hidden");
+    els.dateConfirm.focus();
+  }
+
+  function closeDateModal() {
+    els.dateOverlay.classList.add("hidden");
+    pendingUploadFile = null;
+  }
+
+  function confirmDateUpload() {
+    const file = pendingUploadFile;
+    const date = els.dateInput.value;
+    if (!file) {
+      closeDateModal();
+      return;
+    }
+    if (!date) {
+      toast("请选择本次库存版本日期", "error", 4000);
+      return;
+    }
+    closeDateModal();
+    doUpload(file, date);
+  }
+
+  function handleFileSelected(file) {
     if (!file) {
       return;
     }
@@ -1652,11 +2079,21 @@
       toast("仅支持 .xlsx 文件，请先将文件另存为 Excel 2007+ 格式", "error", 6000);
       return;
     }
+    if (config().needsDate) {
+      openDateModal(file);
+      return;
+    }
+    doUpload(file);
+  }
 
+  async function doUpload(file, snapshotDate) {
     const moduleKey = state.module;
     setUploading(true);
     const formData = new FormData();
     formData.append("file", file, file.name);
+    if (snapshotDate) {
+      formData.append("snapshot_date", snapshotDate);
+    }
 
     try {
       const version = await api(config().uploadEndpoint, {
@@ -1700,7 +2137,9 @@
     });
 
     els.fileInput.addEventListener("change", () => {
-      uploadFile(els.fileInput.files?.[0]);
+      const file = els.fileInput.files?.[0];
+      els.fileInput.value = "";
+      handleFileSelected(file);
     });
 
     for (const eventName of ["dragenter", "dragover"]) {
@@ -1720,7 +2159,7 @@
     }
 
     els.uploadTrigger.addEventListener("drop", (event) => {
-      uploadFile(event.dataTransfer?.files?.[0]);
+      handleFileSelected(event.dataTransfer?.files?.[0]);
     });
 
     window.addEventListener("dragover", (event) => event.preventDefault());
@@ -1777,11 +2216,21 @@
     });
     els.confirmDelete.addEventListener("click", confirmDeleteVersion);
 
+    els.dateCancel.addEventListener("click", closeDateModal);
+    els.dateOverlay.addEventListener("click", (event) => {
+      if (event.target === els.dateOverlay) {
+        closeDateModal();
+      }
+    });
+    els.dateConfirm.addEventListener("click", confirmDateUpload);
+
     document.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") {
         return;
       }
-      if (!els.confirmOverlay.classList.contains("hidden")) {
+      if (!els.dateOverlay.classList.contains("hidden")) {
+        closeDateModal();
+      } else if (!els.confirmOverlay.classList.contains("hidden")) {
         closeConfirm();
       } else if (!els.drawerOverlay.classList.contains("hidden")) {
         closeDrawer();
