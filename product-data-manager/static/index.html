@@ -13,7 +13,7 @@
         <div class="brand-mark">数</div>
         <div class="brand-text">
           <strong>数据管理</strong>
-          <span>本地版 · 商品 / 积分 / 档案</span>
+          <span>本地版 · 商品 / 积分 / 档案 / 库存</span>
         </div>
       </div>
 
@@ -41,6 +41,15 @@
                   fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
           </svg>
           客户档案
+        </button>
+        <button class="module-btn" data-module="inventory" type="button" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path d="M4 8.5 12 4l8 4.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8.5Z"
+                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            <path d="M4 8.5 12 13l8-4.5M12 13v7"
+                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+          商品库存
         </button>
       </div>
 
@@ -156,6 +165,21 @@
       <div class="modal-actions">
         <button id="confirmCancel" class="btn btn-ghost" type="button">取消</button>
         <button id="confirmDelete" class="btn btn-danger" type="button">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="dateOverlay" class="modal-overlay hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dateTitle">
+      <h2 id="dateTitle">选择库存版本日期</h2>
+      <p id="dateText">请选择本次库存快照对应的日期（只需精确到天），用于和历史版本对比。</p>
+      <label class="date-field" for="dateInput">
+        <span>版本日期</span>
+        <input id="dateInput" type="date">
+      </label>
+      <div class="modal-actions">
+        <button id="dateCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="dateConfirm" class="btn btn-primary" type="button">确认上传</button>
       </div>
     </div>
   </div>
