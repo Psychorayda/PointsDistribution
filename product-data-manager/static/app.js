@@ -398,6 +398,309 @@
         { label: "即将过期积分", value: formatPoints(item.expiring_points) },
       ],
     },
+    archive: {
+      key: "archive",
+      label: "客户档案",
+      apiBase: "/api/archive",
+      uploadEndpoint: "/api/archive/upload",
+      queryEndpoint: (versionId) =>
+        `/api/archive/versions/${versionId}/records/query`,
+      reviewEndpoint: (recordId) =>
+        `/api/archive/records/${recordId}/review`,
+      exportEndpoint: (versionId) =>
+        `/api/archive/versions/${versionId}/export`,
+      searchPlaceholder: "搜索许可证号、客户名称、编码或市场部",
+      uploadTitle: "上传客户档案",
+      uploadHint: "点击选择或拖入 .xlsx 文件",
+      emptyText: "请先上传一个客户档案维护导出文件",
+      minWidth: 2600,
+      titleOf: (item) =>
+        item.customer_name || item.license_no || "未命名客户",
+      subtitleOf: (item) =>
+        `许可证号 ${item.license_no || "—"} · 客户编码 ` +
+        `${item.customer_code || "—"} · 原表第 ${item.row_no} 行`,
+      filters: [
+        {
+          key: "market_dept",
+          label: "全部市场部",
+          optionKey: "market_depts",
+        },
+        {
+          key: "business_type",
+          label: "全部经营业态",
+          optionKey: "business_types",
+        },
+        {
+          key: "terminal_category",
+          label: "全部终端类别",
+          optionKey: "terminal_categories",
+        },
+        {
+          key: "business_district",
+          label: "全部商圈类型",
+          optionKey: "business_districts",
+        },
+        { key: "status", label: "全部状态", options: STATUS_OPTIONS },
+      ],
+      columns: [
+        {
+          key: "row_no",
+          label: "行号",
+          sort: "row_no",
+          className: "num",
+          width: 56,
+          format: (value) => String(value),
+        },
+        {
+          key: "license_no",
+          label: "许可证号",
+          sort: "license_no",
+          className: "mono",
+          width: 120,
+          format: formatText,
+        },
+        {
+          key: "customer_name",
+          label: "客户名称",
+          sort: "customer_name",
+          className: "name-cell",
+          width: 92,
+          format: formatText,
+        },
+        {
+          key: "customer_code",
+          label: "客户编码",
+          sort: "customer_code",
+          className: "mono",
+          width: 132,
+          format: formatText,
+        },
+        {
+          key: "tier_text",
+          label: "客户分档",
+          sort: "tier_value",
+          width: 84,
+          format: formatText,
+        },
+        {
+          key: "order_cycle",
+          label: "订货周期",
+          sort: "order_cycle",
+          width: 78,
+          format: formatText,
+        },
+        {
+          key: "order_week",
+          label: "订货周次",
+          sort: "order_week",
+          width: 72,
+          format: formatText,
+        },
+        {
+          key: "terminal_level",
+          label: "终端层级大类",
+          sort: "terminal_level",
+          width: 108,
+          format: formatText,
+        },
+        {
+          key: "terminal_category",
+          label: "终端类别",
+          sort: "terminal_category",
+          width: 116,
+          format: formatText,
+        },
+        {
+          key: "business_type",
+          label: "经营业态",
+          sort: "business_type",
+          width: 96,
+          format: formatText,
+        },
+        {
+          key: "market_type",
+          label: "市场类型",
+          sort: "market_type",
+          width: 76,
+          format: formatText,
+        },
+        {
+          key: "market_subtype",
+          label: "市场类型细分",
+          sort: "market_subtype",
+          width: 100,
+          format: formatText,
+        },
+        {
+          key: "market_dept",
+          label: "市场部",
+          sort: "market_dept",
+          width: 130,
+          format: formatText,
+        },
+        {
+          key: "business_status",
+          label: "经营状态",
+          sort: "business_status",
+          width: 76,
+          format: formatText,
+        },
+        {
+          key: "is_cloud_pos",
+          label: "是否云POS户",
+          sort: "is_cloud_pos",
+          width: 92,
+          format: formatText,
+        },
+        {
+          key: "business_district",
+          label: "商圈类型",
+          sort: "business_district",
+          width: 92,
+          format: formatText,
+        },
+        {
+          key: "national_market_type",
+          label: "(国)市场类型",
+          width: 104,
+          format: formatText,
+        },
+        {
+          key: "national_urban_rural_code",
+          label: "(国)城乡分类代码",
+          width: 120,
+          format: formatText,
+        },
+        {
+          key: "national_business_type",
+          label: "(国)业态类型",
+          width: 100,
+          format: formatText,
+        },
+        {
+          key: "national_business_subtype",
+          label: "(国标)业态细分",
+          width: 120,
+          format: formatText,
+        },
+        {
+          key: "national_business_district",
+          label: "(国)商圈类型",
+          width: 104,
+          format: formatText,
+        },
+        {
+          key: "is_national_collection_point",
+          label: "是否国家局信息采集点",
+          width: 140,
+          format: formatText,
+        },
+        {
+          key: "gis_lng",
+          label: "GIS经度",
+          className: "mono",
+          width: 120,
+          format: formatText,
+        },
+        {
+          key: "gis_lat",
+          label: "GIS纬度",
+          className: "mono",
+          width: 120,
+          format: formatText,
+        },
+        {
+          key: "status",
+          label: "状态",
+          sort: "review_status",
+          className: "col-status",
+          width: 88,
+          type: "status",
+        },
+      ],
+      summaryCards: (summary) => [
+        {
+          label: "总记录",
+          value: summary.total_rows,
+          tone: "",
+          hint: "当前版本全部客户",
+        },
+        {
+          label: "正常数据",
+          value: summary.normal_rows,
+          tone: "green",
+          hint: "含已排除异常",
+        },
+        {
+          label: "待审核异常",
+          value: summary.pending_rows,
+          tone: "red",
+          hint: "需要人工确认",
+        },
+        {
+          label: "已排除异常",
+          value: summary.cleared_rows,
+          tone: "gray",
+          hint: "已确认无误",
+        },
+        {
+          label: "市场部数量",
+          value: summary.market_dept_count,
+          tone: "blue",
+          hint: `云POS ${summary.cloud_pos_count} 户`,
+        },
+      ],
+      detailFields: (item) => [
+        {
+          label: "许可证号",
+          value: formatText(item.license_no),
+          mono: true,
+        },
+        {
+          label: "客户编码",
+          value: formatText(item.customer_code),
+          mono: true,
+        },
+        {
+          label: "客户名称",
+          value: formatText(item.customer_name),
+          wide: true,
+        },
+        { label: "客户分档", value: formatText(item.tier_text) },
+        { label: "市场部", value: formatText(item.market_dept) },
+        { label: "经营状态", value: formatText(item.business_status) },
+        { label: "订货周期", value: formatText(item.order_cycle) },
+        { label: "订货周次", value: formatText(item.order_week) },
+        { label: "终端层级大类", value: formatText(item.terminal_level) },
+        { label: "终端类别", value: formatText(item.terminal_category) },
+        { label: "经营业态", value: formatText(item.business_type) },
+        { label: "市场类型", value: formatText(item.market_type) },
+        { label: "市场类型细分", value: formatText(item.market_subtype) },
+        { label: "是否云POS户", value: formatText(item.is_cloud_pos) },
+        { label: "商圈类型", value: formatText(item.business_district) },
+        { label: "(国)市场类型", value: formatText(item.national_market_type) },
+        {
+          label: "(国)城乡分类代码",
+          value: formatText(item.national_urban_rural_code),
+        },
+        { label: "(国)业态类型", value: formatText(item.national_business_type) },
+        {
+          label: "(国标)业态细分",
+          value: formatText(item.national_business_subtype),
+        },
+        {
+          label: "(国)商圈类型",
+          value: formatText(item.national_business_district),
+        },
+        {
+          label: "是否国家局信息采集点",
+          value: formatText(item.is_national_collection_point),
+          wide: true,
+        },
+        { label: "GIS经度", value: formatText(item.gis_lng), mono: true },
+        { label: "GIS纬度", value: formatText(item.gis_lat), mono: true },
+      ],
+    },
   };
 
   const state = {
@@ -730,6 +1033,8 @@
       }
       if (state.module === "customer") {
         chips.append(miniChip(`区县 ${version.district_count}`));
+      } else if (state.module === "archive") {
+        chips.append(miniChip(`市场部 ${version.market_dept_count}`));
       } else {
         chips.append(miniChip(`厂家 ${version.manufacturer_count}`));
       }
