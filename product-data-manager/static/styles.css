@@ -112,7 +112,7 @@ button {
 
 .module-switch {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
   padding: 4px;
   border: 1px solid var(--sidebar-line);
@@ -124,14 +124,14 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   height: 32px;
-  padding: 0 8px;
+  padding: 0 6px;
   border: none;
   border-radius: 7px;
   background: transparent;
   color: #98a2b3;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   transition: background 0.15s, color 0.15s, box-shadow 0.15s;
 }
@@ -1195,6 +1195,16 @@ td.name-cell {
 @media (max-width: 1120px) {
   .app {
     grid-template-columns: 250px minmax(0, 1fr);
+  }
+
+  .module-btn {
+    gap: 0;
+    padding: 0 4px;
+    font-size: 10.5px;
+  }
+
+  .module-btn svg {
+    display: none;
   }
 
   .summary-cards {

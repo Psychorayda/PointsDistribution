@@ -16,6 +16,9 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from core.archive_cleaner import clean_archive_file
+from core.archive_exporter import build_archive_export
+from core.archive_storage import ArchiveStorage
 from core.cleaner import CleanError, clean_file, parse_version_key
 from core.customer_cleaner import clean_customer_file
 from core.customer_exporter import build_customer_export
@@ -32,9 +35,10 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
-app = FastAPI(title="商品与客户积分数据管理", version="2.0.0")
+app = FastAPI(title="商品、客户积分与客户档案数据管理", version="2.1.0")
 store = Storage()
 customer_store = CustomerStorage(store.db_path)
+archive_store = ArchiveStorage(store.db_path)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -59,6 +63,19 @@ class CustomerQuery(BaseModel):
     district: str = ""
     tier_text: str = ""
     business_type: str = ""
+    status: str = "all"
+    sort: str = "row_no"
+    order: str = "asc"
+    page: int = 1
+    page_size: int = 50
+
+
+class ArchiveQuery(BaseModel):
+    search: str = ""
+    market_dept: str = ""
+    business_type: str = ""
+    terminal_category: str = ""
+    business_district: str = ""
     status: str = "all"
     sort: str = "row_no"
     order: str = "asc"
@@ -368,6 +385,137 @@ def export_customer_version(version_id: int) -> Response:
     )
 
 
+@app.get("/api/archive/versions")
+def list_archive_versions() -> list[dict]:
+    return archive_store.list_versions()
+
+
+@app.post("/api/archive/upload")
+async def upload_archive(file: UploadFile = File(...)) -> dict:
+    filename = Path(file.filename or "").name
+    if not filename:
+        raise HTTPException(status_code=400, detail="未获取到上传文件名")
+    if Path(filename).suffix.lower() != ".xlsx":
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 .xlsx 文件，请先将文件另存为 Excel 2007+ 格式",
+        )
+
+    try:
+        version_key = parse_version_key(filename)
+    except CleanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if archive_store.version_exists(version_key):
+        raise HTTPException(
+            status_code=409,
+            detail=f"客户档案版本 {version_key} 已存在，请勿重复上传",
+        )
+
+    payload = await file.read()
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
+    if not payload:
+        raise HTTPException(status_code=400, detail="上传的文件为空")
+
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=".xlsx"
+        ) as temp_file:
+            temp_file.write(payload)
+            temp_path = Path(temp_file.name)
+
+        result = clean_archive_file(temp_path, filename)
+        version = archive_store.create_version(result)
+    except CleanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except VersionExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+
+    return version
+
+
+@app.delete("/api/archive/versions/{version_id}")
+def delete_archive_version(version_id: int) -> dict[str, str]:
+    try:
+        archive_store.delete_version(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"status": "deleted"}
+
+
+@app.get("/api/archive/versions/{version_id}/summary")
+def archive_version_summary(version_id: int) -> dict:
+    try:
+        return archive_store.get_summary(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/archive/versions/{version_id}/records/query")
+def query_archive_records(version_id: int, payload: ArchiveQuery) -> dict:
+    try:
+        return archive_store.query_records(
+            version_id,
+            search=payload.search,
+            market_dept=payload.market_dept,
+            business_type=payload.business_type,
+            terminal_category=payload.terminal_category,
+            business_district=payload.business_district,
+            status=payload.status,
+            sort=payload.sort,
+            order=payload.order,
+            page=payload.page,
+            page_size=payload.page_size,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.patch("/api/archive/records/{record_id}/review")
+def review_archive_record(record_id: int, payload: ReviewPayload) -> dict:
+    try:
+        return archive_store.review_record(record_id, payload.action)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/archive/versions/{version_id}/export")
+def export_archive_version(version_id: int) -> Response:
+    try:
+        version = archive_store.get_version(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    all_rows = archive_store.get_all_records(version_id)
+    normal_rows = [
+        row for row in all_rows if row["review_status"] == "正常"
+    ]
+    anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
+
+    data = build_archive_export(version, normal_rows, anomaly_rows)
+    filename = f"客户档案_清洗结果_{version['version_key']}.xlsx"
+    headers = {
+        "Content-Disposition": (
+            "attachment; filename*=UTF-8''" + quote(filename)
+        )
+    }
+    return Response(
+        content=data,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
+        headers=headers,
+    )
+
+
 def _available_port(start: int, attempts: int = 20) -> int:
     for port in range(start, start + attempts):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
@@ -377,7 +525,7 @@ def _available_port(start: int, attempts: int = 20) -> int:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="商品与客户积分数据管理本地服务")
+    parser = argparse.ArgumentParser(description="商品、客户积分与客户档案数据管理本地服务")
     parser.add_argument(
         "--port",
         type=int,
