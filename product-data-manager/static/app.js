@@ -970,8 +970,20 @@
     sort: { field: "row_no", order: "asc" },
   };
 
+  const settingsState = {
+    active: false,
+    loaded: false,
+    saving: false,
+    current: null,
+    versions: [],
+    today: "",
+    defaultPlanDate: "",
+    draft: [],
+    error: "",
+  };
+
   let viewSeq = 0;
-  let deleteTarget = null;
+  let confirmAction = null;
   let toastTimer = null;
   let uploading = false;
   let pendingUploadFile = null;
@@ -1000,6 +1012,20 @@
     pageInfo: $("pageInfo"),
     prevPage: $("prevPage"),
     nextPage: $("nextPage"),
+    dataToolbar: $("dataToolbar"),
+    versionSection: $("versionSection"),
+    settingsButton: $("settingsButton"),
+    settingsView: $("settingsView"),
+    pointRangeBody: $("pointRangeBody"),
+    pointRangeSave: $("pointRangeSave"),
+    pointRangeReset: $("pointRangeReset"),
+    pointRangeAdd: $("pointRangeAdd"),
+    pointRangeNewValue: $("pointRangeNewValue"),
+    pointRangeCurrent: $("pointRangeCurrent"),
+    pointRangeStatus: $("pointRangeStatus"),
+    pointRangeError: $("pointRangeError"),
+    pointRangeHistory: $("pointRangeHistory"),
+    pointRangeHistoryCount: $("pointRangeHistoryCount"),
     loadingOverlay: $("loadingOverlay"),
     drawerOverlay: $("drawerOverlay"),
     drawerTitle: $("drawerTitle"),
@@ -1007,6 +1033,7 @@
     drawerBody: $("drawerBody"),
     drawerClose: $("drawerClose"),
     confirmOverlay: $("confirmOverlay"),
+    confirmTitle: $("confirmTitle"),
     confirmText: $("confirmText"),
     confirmCancel: $("confirmCancel"),
     confirmDelete: $("confirmDelete"),
@@ -1147,6 +1174,7 @@
     uploading = show;
     els.uploadTrigger.classList.toggle("is-uploading", show);
     els.moduleButtons.forEach((button) => (button.disabled = show));
+    els.settingsButton.disabled = show;
     if (show) {
       els.uploadTitle.textContent = "正在解析文件…";
       els.uploadHint.textContent = "请稍候，正在清洗并写入本地数据库";
@@ -1211,6 +1239,9 @@
   }
 
   async function activateModule(moduleKey) {
+    if (settingsState.active) {
+      exitSettings();
+    }
     if (state.module === moduleKey && state.initialized) {
       return;
     }
@@ -1995,35 +2026,60 @@
     }
   }
 
-  // ---------- delete ----------
+  // ---------- confirm dialogs ----------
 
-  function askDeleteVersion(version) {
-    deleteTarget = version;
-    els.confirmText.textContent =
-      `将删除 ${formatVersion(version.version_key)} 版本的` +
-      `全部 ${version.total_rows} 条${config().label}数据，删除后无法恢复。`;
+  function openConfirm({
+    title,
+    text,
+    confirmLabel = "确认",
+    danger = true,
+    action,
+  }) {
+    confirmAction = action;
+    els.confirmTitle.textContent = title;
+    els.confirmText.textContent = text;
+    els.confirmDelete.textContent = confirmLabel;
+    els.confirmDelete.className = danger ? "btn btn-danger" : "btn btn-primary";
     els.confirmOverlay.classList.remove("hidden");
     els.confirmDelete.focus();
   }
 
   function closeConfirm() {
     els.confirmOverlay.classList.add("hidden");
-    deleteTarget = null;
+    confirmAction = null;
   }
 
-  async function confirmDeleteVersion() {
-    if (!deleteTarget) {
+  async function handleConfirm() {
+    const action = confirmAction;
+    if (!action) {
       return;
     }
-    const target = deleteTarget;
+    closeConfirm();
+    await action();
+  }
+
+  // ---------- delete ----------
+
+  function askDeleteVersion(version) {
+    openConfirm({
+      title: "删除数据版本",
+      text:
+        `将删除 ${formatVersion(version.version_key)} 版本的` +
+        `全部 ${version.total_rows} 条${config().label}数据，删除后无法恢复。`,
+      confirmLabel: "确认删除",
+      danger: true,
+      action: () => deleteVersion(version),
+    });
+  }
+
+  async function deleteVersion(version) {
     setLoading(true);
     try {
-      await api(`${config().apiBase}/versions/${target.id}`, {
+      await api(`${config().apiBase}/versions/${version.id}`, {
         method: "DELETE",
       });
-      closeConfirm();
       toast("数据版本已删除", "success");
-      if (state.activeVersionId === target.id) {
+      if (state.activeVersionId === version.id) {
         state.activeVersionId = null;
       }
       await loadVersions();
@@ -2120,17 +2176,534 @@
     }
   }
 
+  // ---------- settings / point ranges ----------
+
+  function sameBoundaries(left, right) {
+    if (!Array.isArray(left) || !Array.isArray(right)) {
+      return false;
+    }
+    if (left.length !== right.length) {
+      return false;
+    }
+    return left.every((value, index) => value === right[index]);
+  }
+
+  function validateBoundaries(boundaries) {
+    if (!boundaries.length) {
+      return "至少保留一个积分区间";
+    }
+    if (boundaries.length > 100) {
+      return "积分区间数量不能超过 100 个";
+    }
+    for (const value of boundaries) {
+      if (!Number.isInteger(value) || value < 0) {
+        return "分界点必须为大于等于 0 的整数";
+      }
+    }
+    if (boundaries[0] !== 0) {
+      return "第一个分界点必须为 0";
+    }
+    for (let index = 1; index < boundaries.length; index += 1) {
+      if (boundaries[index] <= boundaries[index - 1]) {
+        return "分界点必须严格递增，不能重复";
+      }
+    }
+    return "";
+  }
+
+  function readBoundaryInput(input, fallback) {
+    const raw = input.value.trim();
+    if (!raw) {
+      toast("分界点不能为空", "error", 3600);
+      input.value = String(fallback);
+      return null;
+    }
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 0) {
+      toast("分界点必须为大于等于 0 的整数", "error", 4200);
+      input.value = String(fallback);
+      return null;
+    }
+    return value;
+  }
+
+  function describeBoundaryChanges(before, after) {
+    const beforeSet = new Set(before);
+    const afterSet = new Set(after);
+    const added = after.filter((value) => !beforeSet.has(value));
+    const removed = before.filter((value) => !afterSet.has(value));
+    const parts = [];
+    if (added.length) {
+      parts.push(`新增分界点 ${added.join("、")}`);
+    }
+    if (removed.length) {
+      parts.push(`删除分界点 ${removed.join("、")}`);
+    }
+    return parts.length ? parts.join("；") : "调整分界点";
+  }
+
+  function renderPointRangeMeta() {
+    const current = settingsState.current;
+    if (!current) {
+      els.pointRangeCurrent.textContent = "当前方案：—";
+      return;
+    }
+    const tags = [current.plan_date];
+    if (current.plan_date === settingsState.today) {
+      tags.push("今天");
+    }
+    if (current.plan_date === settingsState.defaultPlanDate) {
+      tags.push("默认");
+    }
+    els.pointRangeCurrent.textContent =
+      `当前方案：${tags.join(" · ")} · 共 ${current.segment_count} 段 · ` +
+      "按当前可用积分划分";
+  }
+
+  function renderPointRangeTable() {
+    els.pointRangeBody.replaceChildren();
+    const draft = settingsState.draft;
+
+    draft.forEach((lower, index) => {
+      const tr = document.createElement("tr");
+
+      const seqCell = document.createElement("td");
+      seqCell.className = "settings-seq";
+      seqCell.textContent = String(index + 1);
+      tr.append(seqCell);
+
+      const lowerCell = document.createElement("td");
+      const lowerInput = document.createElement("input");
+      lowerInput.type = "number";
+      lowerInput.min = "0";
+      lowerInput.step = "1";
+      lowerInput.value = String(lower);
+      lowerInput.disabled = index === 0 || settingsState.saving;
+      lowerInput.setAttribute("aria-label", `第 ${index + 1} 区间下限`);
+      lowerInput.addEventListener("change", () => {
+        const value = readBoundaryInput(lowerInput, settingsState.draft[index]);
+        if (value === null) {
+          return;
+        }
+        settingsState.draft[index] = value;
+        settingsState.draft.sort((left, right) => left - right);
+        renderPointRangeTable();
+        updatePointRangeState();
+      });
+      lowerCell.append(lowerInput);
+      tr.append(lowerCell);
+
+      const upperCell = document.createElement("td");
+      const upperInput = document.createElement("input");
+      upperInput.type = "number";
+      upperInput.min = "0";
+      upperInput.step = "1";
+      const upper =
+        index + 1 < draft.length ? draft[index + 1] : null;
+      if (upper === null) {
+        upperInput.value = "";
+        upperInput.placeholder = "不限";
+        upperInput.disabled = true;
+      } else {
+        upperInput.value = String(upper);
+        upperInput.disabled = settingsState.saving;
+        upperInput.addEventListener("change", () => {
+          const value = readBoundaryInput(
+            upperInput,
+            settingsState.draft[index + 1]
+          );
+          if (value === null) {
+            return;
+          }
+          settingsState.draft[index + 1] = value;
+          settingsState.draft.sort((left, right) => left - right);
+          renderPointRangeTable();
+          updatePointRangeState();
+        });
+      }
+      upperInput.setAttribute("aria-label", `第 ${index + 1} 区间上限`);
+      upperCell.append(upperInput);
+      tr.append(upperCell);
+
+      const actionCell = document.createElement("td");
+      const deleteButton = document.createElement("button");
+      deleteButton.type = "button";
+      deleteButton.className = "btn btn-ghost btn-small";
+      deleteButton.textContent = "删除";
+      deleteButton.disabled =
+        index === 0 || draft.length <= 1 || settingsState.saving;
+      deleteButton.title =
+        index === 0
+          ? "首段下限固定为 0，不能删除首段"
+          : "删除后与相邻区间合并";
+      deleteButton.addEventListener("click", () => {
+        settingsState.draft.splice(index, 1);
+        renderPointRangeTable();
+        updatePointRangeState();
+      });
+      actionCell.append(deleteButton);
+      tr.append(actionCell);
+
+      els.pointRangeBody.append(tr);
+    });
+  }
+
+  function renderPointRangeHistory() {
+    const versions = settingsState.versions || [];
+    els.pointRangeHistoryCount.textContent = String(versions.length);
+    els.pointRangeHistory.replaceChildren();
+
+    if (!versions.length) {
+      const empty = document.createElement("div");
+      empty.className = "settings-history-meta";
+      empty.textContent = "暂无方案版本";
+      els.pointRangeHistory.append(empty);
+      return;
+    }
+
+    const currentId = settingsState.current?.id;
+    for (const version of versions) {
+      const item = document.createElement("div");
+      item.className = "settings-history-item";
+      if (version.id === currentId) {
+        item.classList.add("active");
+      }
+      item.title = (version.ranges || [])
+        .map((range) =>
+          range.upper === null
+            ? `≥${range.lower}`
+            : `[${range.lower}, ${range.upper})`
+        )
+        .join("  ");
+
+      const date = document.createElement("div");
+      date.className = "settings-history-date";
+      date.append(document.createTextNode(version.plan_date));
+      if (version.is_today) {
+        const chip = document.createElement("span");
+        chip.className = "mini-chip";
+        chip.textContent = "今天";
+        date.append(chip);
+      }
+      if (version.plan_date === settingsState.defaultPlanDate) {
+        const chip = document.createElement("span");
+        chip.className = "mini-chip";
+        chip.textContent = "默认";
+        date.append(chip);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "settings-history-meta";
+      const saveText =
+        version.revision > 1
+          ? `第 ${version.revision} 次保存`
+          : "首次保存";
+      meta.textContent =
+        `${version.segment_count} 段 · ${saveText} · ` +
+        `更新于 ${version.updated_at}`;
+
+      item.append(date, meta);
+      els.pointRangeHistory.append(item);
+    }
+  }
+
+  function updatePointRangeState() {
+    const current = settingsState.current;
+    const dirty = current
+      ? !sameBoundaries(settingsState.draft, current.boundaries)
+      : true;
+    const error = validateBoundaries(settingsState.draft);
+    settingsState.error = error;
+
+    const canSave =
+      settingsState.loaded &&
+      Boolean(current) &&
+      dirty &&
+      !error &&
+      !settingsState.saving;
+    els.pointRangeSave.disabled = !canSave;
+    els.pointRangeReset.disabled =
+      !current || !dirty || settingsState.saving;
+    els.pointRangeAdd.disabled =
+      settingsState.saving || settingsState.draft.length >= 100;
+    els.pointRangeNewValue.disabled = els.pointRangeAdd.disabled;
+
+    els.pointRangeError.textContent = error;
+    els.pointRangeError.classList.toggle("hidden", !error);
+
+    if (!settingsState.loaded || !current) {
+      els.pointRangeStatus.textContent = "方案尚未加载";
+      els.pointRangeStatus.classList.remove("is-dirty");
+      els.pointRangeSave.title = "方案尚未加载";
+      return;
+    }
+
+    if (error) {
+      els.pointRangeStatus.textContent = "存在校验错误";
+      els.pointRangeStatus.classList.remove("is-dirty");
+      els.pointRangeSave.title = error;
+    } else if (!dirty) {
+      els.pointRangeStatus.textContent = "与当前方案一致，无需保存";
+      els.pointRangeStatus.classList.remove("is-dirty");
+      els.pointRangeSave.title = "与当前方案一致，无需保存";
+    } else {
+      els.pointRangeStatus.textContent = "有未保存的修改";
+      els.pointRangeStatus.classList.add("is-dirty");
+      els.pointRangeSave.title = `保存为 ${settingsState.today} 方案`;
+    }
+  }
+
+  async function loadPointRanges() {
+    settingsState.loaded = false;
+    setLoading(true);
+    try {
+      const data = await api("/api/settings/point-ranges");
+      settingsState.today = data.today;
+      settingsState.defaultPlanDate = data.default_plan_date;
+      settingsState.current = data.current;
+      settingsState.versions = data.versions || [];
+      settingsState.draft = data.current
+        ? data.current.boundaries.slice()
+        : [];
+      settingsState.error = "";
+      settingsState.loaded = true;
+    } catch (error) {
+      toast(`无法读取积分区间方案：${error.message}`, "error", 6000);
+      settingsState.current = null;
+      settingsState.versions = [];
+      settingsState.draft = [];
+    } finally {
+      els.pointRangeNewValue.value = "";
+      renderPointRangeTable();
+      renderPointRangeMeta();
+      renderPointRangeHistory();
+      updatePointRangeState();
+      setLoading(false);
+    }
+  }
+
+  function settingsHasUnsavedChanges() {
+    if (
+      !settingsState.active ||
+      !settingsState.loaded ||
+      !settingsState.current
+    ) {
+      return false;
+    }
+    return !sameBoundaries(
+      settingsState.draft,
+      settingsState.current.boundaries
+    );
+  }
+
+  async function enterSettings() {
+    if (settingsState.active) {
+      return;
+    }
+    settingsState.active = true;
+    closeDrawer();
+    closeConfirm();
+    closeDateModal();
+
+    els.settingsView.classList.remove("hidden");
+    els.summaryCards.classList.add("hidden");
+    els.reasonBar.classList.add("hidden");
+    els.dataToolbar.classList.add("hidden");
+    els.tablePanel.classList.add("hidden");
+    els.exportBtn.classList.add("hidden");
+    els.uploadTrigger.classList.add("hidden");
+    els.versionSection.classList.add("hidden");
+    els.settingsButton.classList.add("active");
+
+    els.versionTitle.textContent = "系统设置";
+    els.versionMeta.textContent =
+      "积分区间配置 · 按当前可用积分划分 · 本期仅保存方案，不影响客户数据";
+    document.title = "系统设置 · 数据管理";
+
+    await loadPointRanges();
+  }
+
+  function exitSettings() {
+    if (!settingsState.active) {
+      return;
+    }
+    settingsState.active = false;
+
+    els.settingsView.classList.add("hidden");
+    els.summaryCards.classList.remove("hidden");
+    els.dataToolbar.classList.remove("hidden");
+    els.tablePanel.classList.remove("hidden");
+    els.exportBtn.classList.remove("hidden");
+    els.uploadTrigger.classList.remove("hidden");
+    els.versionSection.classList.remove("hidden");
+    els.settingsButton.classList.remove("active");
+
+    if (state.summary) {
+      renderSummary(state.summary);
+      updateHeader(state.summary);
+    } else {
+      els.versionTitle.textContent = "数据管理";
+      els.versionMeta.textContent =
+        `${config().label} · 上传或选择一个数据版本开始查看`;
+      els.reasonBar.classList.add("hidden");
+      els.reasonBar.replaceChildren();
+    }
+    document.title = `${config().label} · 数据管理`;
+  }
+
+  function askSavePointRanges() {
+    if (els.pointRangeSave.disabled || !settingsState.current) {
+      return;
+    }
+    const error = validateBoundaries(settingsState.draft);
+    if (error) {
+      toast(error, "error", 4200);
+      return;
+    }
+    if (!settingsHasUnsavedChanges()) {
+      return;
+    }
+
+    const current = settingsState.current;
+    const existsToday = current.plan_date === settingsState.today;
+    const parts = [
+      `方案日期：${settingsState.today}（今天）`,
+      `区间数量：${settingsState.draft.length} 段`,
+      `当前方案：${current.plan_date}`,
+      describeBoundaryChanges(current.boundaries, settingsState.draft),
+      existsToday
+        ? "今天已有方案版本，本次保存将覆盖该版本"
+        : "本次将创建今天的新方案版本",
+    ];
+
+    openConfirm({
+      title: "保存积分区间方案",
+      text: `${parts.join("；")}。`,
+      confirmLabel: "确认保存",
+      danger: false,
+      action: savePointRanges,
+    });
+  }
+
+  async function savePointRanges() {
+    if (settingsState.saving || !settingsState.current) {
+      return;
+    }
+    settingsState.saving = true;
+    renderPointRangeTable();
+    updatePointRangeState();
+    setLoading(true);
+
+    try {
+      const saved = await api("/api/settings/point-ranges/versions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          boundaries: settingsState.draft,
+          base_version_id: settingsState.current.id,
+          base_revision: settingsState.current.revision,
+        }),
+      });
+      toast(
+        `积分区间方案已保存：${saved.plan_date}`,
+        "success",
+        4200
+      );
+      await loadPointRanges();
+    } catch (error) {
+      const message = error.message || "保存失败";
+      if (message.includes("一致") || message.includes("更新")) {
+        toast(message, message.includes("一致") ? "success" : "error", 6000);
+        await loadPointRanges();
+      } else {
+        toast(message, "error", 6000);
+      }
+    } finally {
+      settingsState.saving = false;
+      setLoading(false);
+      renderPointRangeTable();
+      updatePointRangeState();
+    }
+  }
+
+  function resetPointRanges() {
+    if (!settingsState.current || settingsState.saving) {
+      return;
+    }
+    if (!settingsHasUnsavedChanges()) {
+      return;
+    }
+    settingsState.draft = settingsState.current.boundaries.slice();
+    settingsState.error = "";
+    els.pointRangeNewValue.value = "";
+    renderPointRangeTable();
+    updatePointRangeState();
+    toast("已恢复到当前方案", "success", 2600);
+  }
+
+  function addPointRange() {
+    if (settingsState.saving) {
+      return;
+    }
+    const raw = els.pointRangeNewValue.value.trim();
+    if (!raw) {
+      toast("请输入新的分界点", "error", 3600);
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value <= 0) {
+      toast("分界点必须为大于 0 的整数", "error", 4200);
+      return;
+    }
+    if (settingsState.draft.includes(value)) {
+      toast("该分界点已存在，请勿重复添加", "error", 4200);
+      return;
+    }
+    if (settingsState.draft.length >= 100) {
+      toast("积分区间数量不能超过 100 个", "error", 4200);
+      return;
+    }
+    settingsState.draft.push(value);
+    settingsState.draft.sort((left, right) => left - right);
+    els.pointRangeNewValue.value = "";
+    renderPointRangeTable();
+    updatePointRangeState();
+    toast(`已新增分界点 ${value}，保存后生效`, "success", 3000);
+  }
+
   // ---------- events ----------
 
   function bindEvents() {
     for (const button of els.moduleButtons) {
       button.addEventListener("click", () => {
-        if (uploading) {
+        if (uploading || settingsState.saving) {
           return;
         }
-        activateModule(button.dataset.module);
+        const target = button.dataset.module;
+        if (settingsState.active && settingsHasUnsavedChanges()) {
+          openConfirm({
+            title: "放弃未保存的修改？",
+            text:
+              "当前积分区间方案有未保存的修改，切换模块后将丢失这些修改。",
+            confirmLabel: "放弃修改",
+            danger: true,
+            action: () => {
+              exitSettings();
+              activateModule(target);
+            },
+          });
+          return;
+        }
+        activateModule(target);
       });
     }
+
+    els.settingsButton.addEventListener("click", () => {
+      if (uploading || settingsState.saving) {
+        return;
+      }
+      enterSettings();
+    });
 
     els.uploadTrigger.addEventListener("click", () => {
       els.fileInput.click();
@@ -2214,7 +2787,7 @@
         closeConfirm();
       }
     });
-    els.confirmDelete.addEventListener("click", confirmDeleteVersion);
+    els.confirmDelete.addEventListener("click", handleConfirm);
 
     els.dateCancel.addEventListener("click", closeDateModal);
     els.dateOverlay.addEventListener("click", (event) => {
@@ -2223,6 +2796,23 @@
       }
     });
     els.dateConfirm.addEventListener("click", confirmDateUpload);
+
+    els.pointRangeSave.addEventListener("click", askSavePointRanges);
+    els.pointRangeReset.addEventListener("click", resetPointRanges);
+    els.pointRangeAdd.addEventListener("click", addPointRange);
+    els.pointRangeNewValue.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        addPointRange();
+      }
+    });
+
+    window.addEventListener("beforeunload", (event) => {
+      if (settingsHasUnsavedChanges()) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    });
 
     document.addEventListener("keydown", (event) => {
       if (event.key !== "Escape") {

@@ -64,13 +64,23 @@
       </button>
       <input id="fileInput" type="file" accept=".xlsx" hidden>
 
-      <div class="side-section">
+      <div id="versionSection" class="side-section">
         <div class="side-title">
           <span>数据版本</span>
           <span id="versionCount" class="count-pill">0</span>
         </div>
         <div id="versionList" class="version-list"></div>
       </div>
+
+      <button id="settingsButton" class="side-settings" type="button">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <path d="M12 8.5a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7Z"
+                fill="none" stroke="currentColor" stroke-width="1.6"/>
+          <path d="M19 12a7 7 0 0 0-.1-1.2l1.7-1.3-1.8-3.1-2 .8a7 7 0 0 0-2.1-1.2L14.4 4h-3.6l-.3 2a7 7 0 0 0-2.1 1.2l-2-.8-1.8 3.1 1.7 1.3A7 7 0 0 0 6 12c0 .4 0 .8.1 1.2l-1.7 1.3 1.8 3.1 2-.8a7 7 0 0 0 2.1 1.2l.3 2h3.6l.3-2a7 7 0 0 0 2.1-1.2l2 .8 1.8-3.1-1.7-1.3c.1-.4.1-.8.1-1.2Z"
+                fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
+        </svg>
+        <span>系统设置</span>
+      </button>
 
       <div class="side-footer">数据仅保存在本机 data/app.db</div>
     </aside>
@@ -93,7 +103,7 @@
       <section id="summaryCards" class="summary-cards" aria-label="数据概览"></section>
       <section id="reasonBar" class="reason-bar hidden" aria-label="异常类型"></section>
 
-      <section class="toolbar">
+      <section id="dataToolbar" class="toolbar">
         <label class="search-box" for="searchInput">
           <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
             <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
@@ -133,6 +143,67 @@
             <button id="nextPage" class="btn btn-ghost" type="button" disabled>下一页</button>
           </div>
         </footer>
+      </section>
+
+      <section id="settingsView" class="settings-view hidden" aria-label="系统设置">
+        <div class="settings-layout">
+          <nav class="settings-nav" aria-label="系统设置分类">
+            <button class="settings-nav-item active" type="button" aria-current="page">
+              积分区间
+            </button>
+          </nav>
+
+          <div class="settings-content">
+            <header class="settings-head">
+              <div>
+                <h2>积分区间</h2>
+                <p>按当前可用积分划分客户积分区间。本期仅保存配置，不影响客户积分列表与导出。</p>
+              </div>
+              <div class="settings-actions">
+                <button id="pointRangeReset" class="btn btn-ghost" type="button" disabled>重置</button>
+                <button id="pointRangeSave" class="btn btn-primary" type="button" disabled>保存</button>
+              </div>
+            </header>
+
+            <div class="settings-meta">
+              <span id="pointRangeCurrent">当前方案：—</span>
+              <span id="pointRangeStatus" class="settings-status"></span>
+            </div>
+
+            <div class="settings-table-wrap">
+              <table id="pointRangeTable" class="settings-table">
+                <thead>
+                  <tr>
+                    <th class="settings-seq">序号</th>
+                    <th>区间下限</th>
+                    <th>区间上限</th>
+                    <th class="settings-op">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="pointRangeBody"></tbody>
+              </table>
+            </div>
+
+            <div class="settings-add">
+              <label class="settings-add-field" for="pointRangeNewValue">
+                <span>新增区间</span>
+                <input id="pointRangeNewValue" type="number" min="1" step="1" placeholder="输入新分界点">
+              </label>
+              <button id="pointRangeAdd" class="btn btn-ghost" type="button">添加</button>
+              <span class="settings-hint">新增时输入新的分界点；插入末段时原末段自动闭合，新末段保持开放。</span>
+            </div>
+
+            <div id="pointRangeError" class="settings-error hidden"></div>
+
+            <section class="settings-history">
+              <div class="settings-history-head">
+                <h3>方案版本</h3>
+                <span id="pointRangeHistoryCount" class="count-pill">0</span>
+              </div>
+              <div id="pointRangeHistory" class="settings-history-list"></div>
+            </section>
+          </div>
+        </div>
       </section>
     </main>
   </div>

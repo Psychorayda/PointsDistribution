@@ -7,6 +7,7 @@ import tempfile
 import threading
 import time
 import webbrowser
+from datetime import date
 from pathlib import Path
 from urllib.parse import quote
 
@@ -27,6 +28,14 @@ from core.exporter import build_export
 from core.inventory_cleaner import clean_inventory_file, normalize_snapshot_date
 from core.inventory_exporter import build_inventory_export
 from core.inventory_storage import InventoryStorage
+from core.point_range_storage import (
+    DEFAULT_PLAN_DATE,
+    POINT_RANGE_METRIC,
+    PointRangeConflictError,
+    PointRangeError,
+    PointRangeStorage,
+    PointRangeUnchangedError,
+)
 from core.storage import (
     NotFoundError,
     ReviewError,
@@ -43,6 +52,7 @@ store = Storage()
 customer_store = CustomerStorage(store.db_path)
 archive_store = ArchiveStorage(store.db_path)
 inventory_store = InventoryStorage(store.db_path)
+point_range_store = PointRangeStorage(store.db_path)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -94,6 +104,12 @@ class InventoryQuery(BaseModel):
     order: str = "asc"
     page: int = 1
     page_size: int = 50
+
+
+class PointRangePayload(BaseModel):
+    boundaries: list[int]
+    base_version_id: int | None = None
+    base_revision: int | None = None
 
 
 @app.get("/", include_in_schema=False)
@@ -662,6 +678,54 @@ def export_inventory_version(version_id: int) -> Response:
         ),
         headers=headers,
     )
+
+
+def _point_range_payload(version: dict, today: str) -> dict:
+    data = dict(version)
+    data["is_today"] = data["plan_date"] == today
+    return data
+
+
+@app.get("/api/settings/point-ranges")
+def get_point_ranges() -> dict:
+    today = date.today().isoformat()
+    current = point_range_store.get_current(today)
+    versions = point_range_store.list_versions()
+    return {
+        "today": today,
+        "default_plan_date": DEFAULT_PLAN_DATE,
+        "metric": POINT_RANGE_METRIC,
+        "current": _point_range_payload(current, today) if current else None,
+        "versions": [
+            _point_range_payload(version, today) for version in versions
+        ],
+    }
+
+
+@app.get("/api/settings/point-ranges/versions/{version_id}")
+def get_point_range_version(version_id: int) -> dict:
+    try:
+        version = point_range_store.get_version(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _point_range_payload(version, date.today().isoformat())
+
+
+@app.post("/api/settings/point-ranges/versions")
+def save_point_range_version(payload: PointRangePayload) -> dict:
+    try:
+        version = point_range_store.save_version(
+            payload.boundaries,
+            base_version_id=payload.base_version_id,
+            base_revision=payload.base_revision,
+        )
+    except PointRangeUnchangedError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PointRangeConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PointRangeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _point_range_payload(version, date.today().isoformat())
 
 
 def _available_port(start: int, attempts: int = 20) -> int:
