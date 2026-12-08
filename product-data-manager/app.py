@@ -1,0 +1,410 @@
+from __future__ import annotations
+
+import argparse
+import os
+import socket
+import tempfile
+import threading
+import time
+import webbrowser
+from pathlib import Path
+from urllib.parse import quote
+
+import uvicorn
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from core.cleaner import CleanError, clean_file, parse_version_key
+from core.customer_cleaner import clean_customer_file
+from core.customer_exporter import build_customer_export
+from core.customer_storage import CustomerStorage
+from core.exporter import build_export
+from core.storage import (
+    NotFoundError,
+    ReviewError,
+    Storage,
+    VersionExistsError,
+)
+
+BASE_DIR = Path(__file__).resolve().parent
+STATIC_DIR = BASE_DIR / "static"
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+
+app = FastAPI(title="商品与客户积分数据管理", version="2.0.0")
+store = Storage()
+customer_store = CustomerStorage(store.db_path)
+
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+class ReviewPayload(BaseModel):
+    action: str
+
+
+class ProductQuery(BaseModel):
+    search: str = ""
+    manufacturer: str = ""
+    price_class: str = ""
+    status: str = "all"
+    sort: str = "row_no"
+    order: str = "asc"
+    page: int = 1
+    page_size: int = 50
+
+
+class CustomerQuery(BaseModel):
+    search: str = ""
+    district: str = ""
+    tier_text: str = ""
+    business_type: str = ""
+    status: str = "all"
+    sort: str = "row_no"
+    order: str = "asc"
+    page: int = 1
+    page_size: int = 50
+
+
+@app.get("/", include_in_schema=False)
+def index() -> FileResponse:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/api/upload")
+async def upload(file: UploadFile = File(...)) -> dict:
+    filename = Path(file.filename or "").name
+    if not filename:
+        raise HTTPException(status_code=400, detail="未获取到上传文件名")
+    if Path(filename).suffix.lower() != ".xlsx":
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 .xlsx 文件，请先将文件另存为 Excel 2007+ 格式",
+        )
+
+    try:
+        version_key = parse_version_key(filename)
+    except CleanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if store.version_exists(version_key):
+        raise HTTPException(
+            status_code=409,
+            detail=f"版本 {version_key} 已存在，请勿重复上传",
+        )
+
+    payload = await file.read()
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
+    if not payload:
+        raise HTTPException(status_code=400, detail="上传的文件为空")
+
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=".xlsx"
+        ) as temp_file:
+            temp_file.write(payload)
+            temp_path = Path(temp_file.name)
+
+        result = clean_file(temp_path, filename)
+        version = store.create_version(result)
+    except CleanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except VersionExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+
+    return version
+
+
+@app.get("/api/versions")
+def list_versions() -> list[dict]:
+    return store.list_versions()
+
+
+@app.delete("/api/versions/{version_id}")
+def delete_version(version_id: int) -> dict[str, str]:
+    try:
+        store.delete_version(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"status": "deleted"}
+
+
+@app.get("/api/versions/{version_id}/summary")
+def version_summary(version_id: int) -> dict:
+    try:
+        return store.get_summary(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/versions/{version_id}/products")
+def version_products(
+    version_id: int,
+    search: str = "",
+    manufacturer: str = "",
+    price_class: str = "",
+    status: str = "all",
+    sort: str = "row_no",
+    order: str = "asc",
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=500),
+) -> dict:
+    return _query_products(
+        version_id,
+        search=search,
+        manufacturer=manufacturer,
+        price_class=price_class,
+        status=status,
+        sort=sort,
+        order=order,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@app.post("/api/versions/{version_id}/products/query")
+def query_version_products(version_id: int, payload: ProductQuery) -> dict:
+    return _query_products(
+        version_id,
+        search=payload.search,
+        manufacturer=payload.manufacturer,
+        price_class=payload.price_class,
+        status=payload.status,
+        sort=payload.sort,
+        order=payload.order,
+        page=payload.page,
+        page_size=payload.page_size,
+    )
+
+
+def _query_products(version_id: int, **filters) -> dict:
+    try:
+        return store.query_products(version_id, **filters)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.patch("/api/products/{product_id}/review")
+def review_product(product_id: int, payload: ReviewPayload) -> dict:
+    try:
+        return store.review_product(product_id, payload.action)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/versions/{version_id}/export")
+def export_version(version_id: int) -> Response:
+    try:
+        version = store.get_version(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    all_rows = store.get_all_products(version_id)
+    normal_rows = [
+        row for row in all_rows if row["review_status"] == "正常"
+    ]
+    anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
+
+    data = build_export(version, normal_rows, anomaly_rows)
+    filename = f"商品管理_清洗结果_{version['version_key']}.xlsx"
+    headers = {
+        "Content-Disposition": (
+            "attachment; filename*=UTF-8''" + quote(filename)
+        )
+    }
+    return Response(
+        content=data,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
+        headers=headers,
+    )
+
+
+@app.get("/api/customer/versions")
+def list_customer_versions() -> list[dict]:
+    return customer_store.list_versions()
+
+
+@app.post("/api/customer/upload")
+async def upload_customer(file: UploadFile = File(...)) -> dict:
+    filename = Path(file.filename or "").name
+    if not filename:
+        raise HTTPException(status_code=400, detail="未获取到上传文件名")
+    if Path(filename).suffix.lower() != ".xlsx":
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 .xlsx 文件，请先将文件另存为 Excel 2007+ 格式",
+        )
+
+    try:
+        version_key = parse_version_key(filename)
+    except CleanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if customer_store.version_exists(version_key):
+        raise HTTPException(
+            status_code=409,
+            detail=f"客户积分版本 {version_key} 已存在，请勿重复上传",
+        )
+
+    payload = await file.read()
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
+    if not payload:
+        raise HTTPException(status_code=400, detail="上传的文件为空")
+
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=".xlsx"
+        ) as temp_file:
+            temp_file.write(payload)
+            temp_path = Path(temp_file.name)
+
+        result = clean_customer_file(temp_path, filename)
+        version = customer_store.create_version(result)
+    except CleanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except VersionExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+
+    return version
+
+
+@app.delete("/api/customer/versions/{version_id}")
+def delete_customer_version(version_id: int) -> dict[str, str]:
+    try:
+        customer_store.delete_version(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"status": "deleted"}
+
+
+@app.get("/api/customer/versions/{version_id}/summary")
+def customer_version_summary(version_id: int) -> dict:
+    try:
+        return customer_store.get_summary(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/customer/versions/{version_id}/records/query")
+def query_customer_records(version_id: int, payload: CustomerQuery) -> dict:
+    return _query_customer_records(
+        version_id,
+        search=payload.search,
+        district=payload.district,
+        tier_text=payload.tier_text,
+        business_type=payload.business_type,
+        status=payload.status,
+        sort=payload.sort,
+        order=payload.order,
+        page=payload.page,
+        page_size=payload.page_size,
+    )
+
+
+def _query_customer_records(version_id: int, **filters) -> dict:
+    try:
+        return customer_store.query_records(version_id, **filters)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.patch("/api/customer/records/{record_id}/review")
+def review_customer_record(record_id: int, payload: ReviewPayload) -> dict:
+    try:
+        return customer_store.review_record(record_id, payload.action)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/customer/versions/{version_id}/export")
+def export_customer_version(version_id: int) -> Response:
+    try:
+        version = customer_store.get_version(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    all_rows = customer_store.get_all_records(version_id)
+    normal_rows = [
+        row for row in all_rows if row["review_status"] == "正常"
+    ]
+    anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
+
+    data = build_customer_export(version, normal_rows, anomaly_rows)
+    filename = f"客户积分_清洗结果_{version['version_key']}.xlsx"
+    headers = {
+        "Content-Disposition": (
+            "attachment; filename*=UTF-8''" + quote(filename)
+        )
+    }
+    return Response(
+        content=data,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
+        headers=headers,
+    )
+
+
+def _available_port(start: int, attempts: int = 20) -> int:
+    for port in range(start, start + attempts):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if sock.connect_ex(("127.0.0.1", port)) != 0:
+                return port
+    return start
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="商品与客户积分数据管理本地服务")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=int(os.environ.get("PDM_PORT", "8765")),
+        help="服务端口，默认 8765",
+    )
+    parser.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="启动后不自动打开浏览器",
+    )
+    args = parser.parse_args()
+
+    port = _available_port(args.port)
+    url = f"http://127.0.0.1:{port}"
+
+    if not args.no_browser:
+        def open_browser() -> None:
+            time.sleep(1.2)
+            webbrowser.open(url)
+
+        threading.Thread(target=open_browser, daemon=True).start()
+
+    print(f"数据管理已启动：{url}")
+    print("关闭此窗口即可停止服务。")
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

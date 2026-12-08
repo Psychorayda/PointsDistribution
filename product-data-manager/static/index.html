@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>商品数据管理</title>
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">数</div>
+        <div class="brand-text">
+          <strong>数据管理</strong>
+          <span>本地版 · 商品 / 客户积分</span>
+        </div>
+      </div>
+
+      <div class="module-switch" role="tablist" aria-label="数据模块">
+        <button class="module-btn active" data-module="product" type="button" role="tab" aria-selected="true">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 0v9m8-4.5L12 12 4 7.5M12 12v9"
+                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+          商品信息
+        </button>
+        <button class="module-btn" data-module="customer" type="button" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <circle cx="9" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+            <path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5M16 7.5a2.5 2.5 0 1 1 0 5M17 14.5c2.1.3 3.4 1.8 3.8 4"
+                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          客户积分
+        </button>
+      </div>
+
+      <button id="uploadTrigger" class="upload-card" type="button">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"
+                fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="upload-title">上传数据文件</span>
+        <span class="upload-hint">点击选择或拖入 .xlsx 文件</span>
+        <span class="upload-note">按文件名时间戳自动生成版本</span>
+      </button>
+      <input id="fileInput" type="file" accept=".xlsx" hidden>
+
+      <div class="side-section">
+        <div class="side-title">
+          <span>数据版本</span>
+          <span id="versionCount" class="count-pill">0</span>
+        </div>
+        <div id="versionList" class="version-list"></div>
+      </div>
+
+      <div class="side-footer">数据仅保存在本机 data/app.db</div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="title-block">
+          <h1 id="versionTitle">数据管理</h1>
+          <p id="versionMeta">请选择模块并上传或选择一个数据版本</p>
+        </div>
+        <button id="exportBtn" class="btn btn-primary" type="button" disabled>
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+            <path d="M12 4v11m0 0 4-4m-4 4-4-4M5 19h14"
+                  fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          导出 Excel
+        </button>
+      </header>
+
+      <section id="summaryCards" class="summary-cards" aria-label="数据概览"></section>
+      <section id="reasonBar" class="reason-bar hidden" aria-label="异常类型"></section>
+
+      <section class="toolbar">
+        <label class="search-box" for="searchInput">
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+            <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+            <path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+          </svg>
+          <input id="searchInput" type="search" placeholder="搜索编码、名称、品牌或条码" autocomplete="off">
+        </label>
+        <div id="filterGroup" class="filter-group"></div>
+        <button id="resetFilters" class="btn btn-ghost" type="button">重置</button>
+      </section>
+
+      <section class="table-panel" aria-label="商品数据表格">
+        <div class="table-scroll">
+          <table id="dataTable">
+            <thead>
+              <tr id="tableHeadRow"></tr>
+            </thead>
+            <tbody id="tableBody"></tbody>
+          </table>
+        </div>
+
+        <div id="emptyState" class="empty-state hidden">
+          <div class="empty-icon">
+            <svg viewBox="0 0 48 48" width="46" height="46" aria-hidden="true">
+              <rect x="8" y="10" width="32" height="28" rx="4" fill="none" stroke="currentColor" stroke-width="2"/>
+              <path d="M8 18h32M16 26h8M16 32h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <h2 id="emptyTitle">暂无数据</h2>
+          <p id="emptyText">请先上传一个商品管理导出文件</p>
+        </div>
+
+        <footer class="table-footer">
+          <span id="pageInfo">—</span>
+          <div class="pager">
+            <button id="prevPage" class="btn btn-ghost" type="button" disabled>上一页</button>
+            <button id="nextPage" class="btn btn-ghost" type="button" disabled>下一页</button>
+          </div>
+        </footer>
+      </section>
+    </main>
+  </div>
+
+  <div id="loadingOverlay" class="loading-overlay hidden" aria-hidden="true">
+    <div class="spinner"></div>
+  </div>
+
+  <div id="drawerOverlay" class="drawer-overlay hidden">
+    <aside id="drawer" class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawerTitle">
+      <header class="drawer-header">
+        <div>
+          <h2 id="drawerTitle">商品详情</h2>
+          <p id="drawerSubtitle"></p>
+        </div>
+        <button id="drawerClose" class="icon-btn" type="button" aria-label="关闭详情">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+          </svg>
+        </button>
+      </header>
+      <div id="drawerBody" class="drawer-body"></div>
+    </aside>
+  </div>
+
+  <div id="confirmOverlay" class="modal-overlay hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+      <h2 id="confirmTitle">删除数据版本</h2>
+      <p id="confirmText"></p>
+      <div class="modal-actions">
+        <button id="confirmCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="confirmDelete" class="btn btn-danger" type="button">确认删除</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
