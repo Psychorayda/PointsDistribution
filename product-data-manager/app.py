@@ -28,6 +28,13 @@ from core.exporter import build_export
 from core.inventory_cleaner import clean_inventory_file, normalize_snapshot_date
 from core.inventory_exporter import build_inventory_export
 from core.inventory_storage import InventoryStorage
+from core.price_cleaner import (
+    clean_price_file,
+    inspect_price_file,
+    normalize_price_month,
+)
+from core.price_exporter import build_price_export
+from core.price_storage import PriceStorage
 from core.point_range_storage import (
     DEFAULT_PLAN_DATE,
     POINT_RANGE_METRIC,
@@ -47,11 +54,12 @@ BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
-app = FastAPI(title="商品、客户积分、客户档案与库存数据管理", version="2.2.0")
+app = FastAPI(title="商品、客户积分、客户档案、库存与价格数据管理", version="2.3.0")
 store = Storage()
 customer_store = CustomerStorage(store.db_path)
 archive_store = ArchiveStorage(store.db_path)
 inventory_store = InventoryStorage(store.db_path)
+price_store = PriceStorage(store.db_path)
 point_range_store = PointRangeStorage(store.db_path)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -99,6 +107,18 @@ class ArchiveQuery(BaseModel):
 
 class InventoryQuery(BaseModel):
     search: str = ""
+    status: str = "all"
+    sort: str = "row_no"
+    order: str = "asc"
+    page: int = 1
+    page_size: int = 50
+
+
+class PriceQuery(BaseModel):
+    search: str = ""
+    manufacturer: str = ""
+    price_class: str = ""
+    relation: str = ""
     status: str = "all"
     sort: str = "row_no"
     order: str = "asc"
@@ -680,6 +700,182 @@ def export_inventory_version(version_id: int) -> Response:
     )
 
 
+@app.get("/api/price/versions")
+def list_price_versions() -> list[dict]:
+    return price_store.list_versions()
+
+
+@app.post("/api/price/inspect")
+async def inspect_price(
+    file: UploadFile = File(...),
+    file_modified: str = Form(""),
+) -> dict:
+    filename = Path(file.filename or "").name
+    if not filename:
+        raise HTTPException(status_code=400, detail="未获取到上传文件名")
+    suffix = Path(filename).suffix.lower()
+    if suffix not in (".xls", ".xlsx"):
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 .xls 或 .xlsx 文件",
+        )
+
+    payload = await file.read()
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
+    if not payload:
+        raise HTTPException(status_code=400, detail="上传的文件为空")
+
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=suffix
+        ) as temp_file:
+            temp_file.write(payload)
+            temp_path = Path(temp_file.name)
+
+        return inspect_price_file(temp_path, filename, file_modified)
+    except CleanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+
+
+@app.post("/api/price/upload")
+async def upload_price(
+    file: UploadFile = File(...),
+    price_month: str = Form(...),
+) -> dict:
+    filename = Path(file.filename or "").name
+    if not filename:
+        raise HTTPException(status_code=400, detail="未获取到上传文件名")
+    suffix = Path(filename).suffix.lower()
+    if suffix not in (".xls", ".xlsx"):
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 .xls 或 .xlsx 文件",
+        )
+
+    try:
+        version_key = normalize_price_month(price_month)
+    except CleanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if price_store.version_exists(version_key):
+        raise HTTPException(
+            status_code=409,
+            detail=f"价格版本 {version_key} 已存在，请先删除旧版本或选择其他月份",
+        )
+
+    payload = await file.read()
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
+    if not payload:
+        raise HTTPException(status_code=400, detail="上传的文件为空")
+
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=suffix
+        ) as temp_file:
+            temp_file.write(payload)
+            temp_path = Path(temp_file.name)
+
+        result = clean_price_file(temp_path, filename, version_key)
+        version = price_store.create_version(result)
+    except CleanError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except VersionExistsError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
+
+    return version
+
+
+@app.delete("/api/price/versions/{version_id}")
+def delete_price_version(version_id: int) -> dict[str, str]:
+    try:
+        price_store.delete_version(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"status": "deleted"}
+
+
+@app.get("/api/price/versions/{version_id}/summary")
+def price_version_summary(version_id: int) -> dict:
+    try:
+        return price_store.get_summary(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/price/versions/{version_id}/records/query")
+def query_price_records(version_id: int, payload: PriceQuery) -> dict:
+    try:
+        return price_store.query_records(
+            version_id,
+            search=payload.search,
+            manufacturer=payload.manufacturer,
+            price_class=payload.price_class,
+            relation=payload.relation,
+            status=payload.status,
+            sort=payload.sort,
+            order=payload.order,
+            page=payload.page,
+            page_size=payload.page_size,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.patch("/api/price/records/{record_id}/review")
+def review_price_record(record_id: int, payload: ReviewPayload) -> dict:
+    try:
+        return price_store.review_record(record_id, payload.action)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/price/history")
+def price_history(barcode: str = "") -> list[dict]:
+    return price_store.get_history(barcode)
+
+
+@app.get("/api/price/versions/{version_id}/export")
+def export_price_version(version_id: int) -> Response:
+    try:
+        version = price_store.get_version(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    all_rows = price_store.get_all_records(version_id)
+    normal_rows = [
+        row for row in all_rows if row["review_status"] == "正常"
+    ]
+    anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
+
+    data = build_price_export(version, normal_rows, anomaly_rows)
+    filename = f"价格采集_清洗结果_{version['version_key']}.xlsx"
+    headers = {
+        "Content-Disposition": (
+            "attachment; filename*=UTF-8''" + quote(filename)
+        )
+    }
+    return Response(
+        content=data,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
+        headers=headers,
+    )
+
+
 def _point_range_payload(version: dict, today: str) -> dict:
     data = dict(version)
     data["is_today"] = data["plan_date"] == today
@@ -738,7 +934,7 @@ def _available_port(start: int, attempts: int = 20) -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="商品、客户积分、客户档案与库存数据管理本地服务"
+        description="商品、客户积分、客户档案、库存与价格数据管理本地服务"
     )
     parser.add_argument(
         "--port",
