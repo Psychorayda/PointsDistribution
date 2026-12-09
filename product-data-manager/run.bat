@@ -23,7 +23,7 @@ if not exist ".venv" (
 
 call ".venv\Scripts\activate.bat"
 
-python -c "import fastapi, uvicorn, multipart, openpyxl" >nul 2>nul
+python -c "import fastapi, uvicorn, multipart, openpyxl, xlrd" >nul 2>nul
 if errorlevel 1 (
     echo 正在安装依赖，请稍候...
     python -m pip install -r requirements.txt

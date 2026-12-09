@@ -1,0 +1,666 @@
+from __future__ import annotations
+
+import os
+import sqlite3
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Iterator
+
+from .price_cleaner import PriceCleanResult
+from .storage import (
+    DEFAULT_DB_PATH,
+    NotFoundError,
+    ReviewError,
+    VersionExistsError,
+    _now,
+)
+
+_RECORD_COLUMNS = """
+    id, version_id, row_no, manufacturer, name, barcode, price_class,
+    is_high_end, is_high_price, wholesale_price, suggested_retail_price,
+    market_retail_price, market_circulation_price,
+    anomaly_reasons, review_status, anomaly_cleared, reviewed_at
+"""
+
+_SORTABLE = {
+    "row_no",
+    "manufacturer",
+    "name",
+    "barcode",
+    "price_class",
+    "wholesale_price",
+    "suggested_retail_price",
+    "market_retail_price",
+    "market_circulation_price",
+    "retail_wholesale_diff",
+    "circulation_wholesale_diff",
+    "price_relation",
+    "review_status",
+}
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS price_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_key TEXT NOT NULL UNIQUE,
+    source_filename TEXT NOT NULL,
+    uploaded_at TEXT NOT NULL,
+    total_rows INTEGER NOT NULL,
+    normal_rows INTEGER NOT NULL,
+    pending_rows INTEGER NOT NULL,
+    cleared_rows INTEGER NOT NULL,
+    sku_count INTEGER NOT NULL,
+    manufacturer_count INTEGER NOT NULL,
+    price_class_count INTEGER NOT NULL,
+    avg_wholesale_price REAL NOT NULL DEFAULT 0,
+    avg_suggested_retail_price REAL NOT NULL DEFAULT 0,
+    avg_market_retail_price REAL NOT NULL DEFAULT 0,
+    avg_market_circulation_price REAL NOT NULL DEFAULT 0,
+    avg_retail_wholesale_diff REAL NOT NULL DEFAULT 0,
+    inversion_count INTEGER NOT NULL DEFAULT 0,
+    premium_count INTEGER NOT NULL DEFAULT 0,
+    flat_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS price_records (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER NOT NULL,
+    row_no INTEGER NOT NULL,
+    manufacturer TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    barcode TEXT NOT NULL DEFAULT '',
+    price_class TEXT NOT NULL DEFAULT '',
+    is_high_end TEXT NOT NULL DEFAULT '',
+    is_high_price TEXT NOT NULL DEFAULT '',
+    wholesale_price REAL,
+    suggested_retail_price REAL,
+    market_retail_price REAL,
+    market_circulation_price REAL,
+    anomaly_reasons TEXT NOT NULL DEFAULT '',
+    review_status TEXT NOT NULL DEFAULT '正常',
+    anomaly_cleared INTEGER NOT NULL DEFAULT 0,
+    reviewed_at TEXT,
+    FOREIGN KEY (version_id) REFERENCES price_versions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_price_records_version
+    ON price_records(version_id);
+CREATE INDEX IF NOT EXISTS idx_price_records_version_barcode
+    ON price_records(version_id, barcode);
+CREATE INDEX IF NOT EXISTS idx_price_records_version_status
+    ON price_records(version_id, review_status);
+"""
+
+
+class PriceStorage:
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        configured = db_path or os.environ.get("PDM_DB") or DEFAULT_DB_PATH
+        self.db_path = Path(configured)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.db_path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        connection = self._connect()
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def _init_schema(self) -> None:
+        with self._connection() as connection:
+            connection.executescript(_SCHEMA)
+            version_ids = [
+                row["id"]
+                for row in connection.execute(
+                    "SELECT id FROM price_versions"
+                ).fetchall()
+            ]
+            for version_id in version_ids:
+                self._refresh_stats(connection, version_id)
+
+    # ---------- versions ----------
+
+    def version_exists(self, version_key: str) -> bool:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT 1 FROM price_versions WHERE version_key = ?",
+                (version_key,),
+            ).fetchone()
+            return row is not None
+
+    def create_version(self, result: PriceCleanResult) -> dict[str, Any]:
+        total = result.total_rows
+        pending = result.pending_rows
+        normal = total - pending
+        try:
+            with self._connection() as connection:
+                cursor = connection.execute(
+                    """
+                    INSERT INTO price_versions (
+                        version_key, source_filename, uploaded_at,
+                        total_rows, normal_rows, pending_rows,
+                        cleared_rows, sku_count, manufacturer_count,
+                        price_class_count, avg_wholesale_price,
+                        avg_suggested_retail_price, avg_market_retail_price,
+                        avg_market_circulation_price,
+                        avg_retail_wholesale_diff, inversion_count,
+                        premium_count, flat_count
+                    ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        result.version_key,
+                        result.source_filename,
+                        _now(),
+                        total,
+                        normal,
+                        pending,
+                        result.sku_count,
+                        result.manufacturer_count,
+                        result.price_class_count,
+                        result.avg_wholesale_price,
+                        result.avg_suggested_retail_price,
+                        result.avg_market_retail_price,
+                        result.avg_market_circulation_price,
+                        result.avg_retail_wholesale_diff,
+                        result.inversion_count,
+                        result.premium_count,
+                        result.flat_count,
+                    ),
+                )
+                version_id = int(cursor.lastrowid)
+                connection.executemany(
+                    """
+                    INSERT INTO price_records (
+                        version_id, row_no, manufacturer, name, barcode,
+                        price_class, is_high_end, is_high_price,
+                        wholesale_price, suggested_retail_price,
+                        market_retail_price, market_circulation_price,
+                        anomaly_reasons, review_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [
+                        (
+                            version_id,
+                            row.row_no,
+                            row.manufacturer,
+                            row.name,
+                            row.barcode,
+                            row.price_class,
+                            row.is_high_end,
+                            row.is_high_price,
+                            row.wholesale_price,
+                            row.suggested_retail_price,
+                            row.market_retail_price,
+                            row.market_circulation_price,
+                            row.anomaly_reasons,
+                            row.review_status,
+                        )
+                        for row in result.rows
+                    ],
+                )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE" in str(exc).upper():
+                raise VersionExistsError(
+                    f"价格版本 {result.version_key} 已存在，请勿重复上传"
+                ) from exc
+            raise
+        return self.get_version(version_id)
+
+    def list_versions(self) -> list[dict[str, Any]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT * FROM price_versions ORDER BY version_key DESC"
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def get_version(self, version_id: int) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT * FROM price_versions WHERE id = ?", (version_id,)
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"价格版本 {version_id} 不存在")
+        return dict(row)
+
+    def delete_version(self, version_id: int) -> None:
+        with self._connection() as connection:
+            cursor = connection.execute(
+                "DELETE FROM price_versions WHERE id = ?", (version_id,)
+            )
+            if cursor.rowcount == 0:
+                raise NotFoundError(f"价格版本 {version_id} 不存在")
+
+    # ---------- records ----------
+
+    def query_records(
+        self,
+        version_id: int,
+        *,
+        search: str = "",
+        manufacturer: str = "",
+        price_class: str = "",
+        relation: str = "",
+        status: str = "all",
+        sort: str = "row_no",
+        order: str = "asc",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        self.get_version(version_id)
+        with self._connection() as connection:
+            records = [
+                dict(row)
+                for row in connection.execute(
+                    f"""
+                    SELECT {_RECORD_COLUMNS}
+                    FROM price_records
+                    WHERE version_id = ?
+                    ORDER BY row_no ASC, id ASC
+                    """,
+                    (version_id,),
+                ).fetchall()
+            ]
+
+        items = self._enrich(records)
+
+        keyword = search.strip().lower()
+        filtered: list[dict[str, Any]] = []
+        for item in items:
+            if keyword and not (
+                keyword in str(item["barcode"]).lower()
+                or keyword in str(item["name"]).lower()
+                or keyword in str(item["manufacturer"]).lower()
+            ):
+                continue
+            if manufacturer and item["manufacturer"] != manufacturer:
+                continue
+            if price_class and item["price_class"] != price_class:
+                continue
+            if not _match_relation(item, relation):
+                continue
+            if status == "normal" and item["review_status"] != "正常":
+                continue
+            if status == "pending" and item["review_status"] != "待审核":
+                continue
+            if status == "cleared" and not item["anomaly_cleared"]:
+                continue
+            filtered.append(item)
+
+        field = sort if sort in _SORTABLE else "row_no"
+        filtered = _sort_items(filtered, field, order)
+
+        total = len(filtered)
+        page = max(1, page)
+        page_size = min(max(1, page_size), 500)
+        if total and (page - 1) * page_size >= total:
+            page = max(1, (total + page_size - 1) // page_size)
+        start = (page - 1) * page_size
+
+        return {
+            "items": filtered[start : start + page_size],
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+        }
+
+    def get_all_records(self, version_id: int) -> list[dict[str, Any]]:
+        self.get_version(version_id)
+        with self._connection() as connection:
+            records = [
+                dict(row)
+                for row in connection.execute(
+                    f"""
+                    SELECT {_RECORD_COLUMNS}
+                    FROM price_records
+                    WHERE version_id = ?
+                    ORDER BY row_no ASC, id ASC
+                    """,
+                    (version_id,),
+                ).fetchall()
+            ]
+        return self._enrich(records)
+
+    def get_record(self, record_id: int) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute(
+                f"SELECT {_RECORD_COLUMNS} FROM price_records WHERE id = ?",
+                (record_id,),
+            ).fetchone()
+        if row is None:
+            raise NotFoundError(f"价格记录 {record_id} 不存在")
+        return self._enrich([dict(row)])[0]
+
+    def get_history(self, barcode: str) -> list[dict[str, Any]]:
+        barcode = str(barcode or "").strip()
+        if not barcode:
+            return []
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT
+                    v.version_key AS version_key,
+                    r.wholesale_price AS wholesale_price,
+                    r.suggested_retail_price AS suggested_retail_price,
+                    r.market_retail_price AS market_retail_price,
+                    r.market_circulation_price AS market_circulation_price
+                FROM price_records AS r
+                JOIN price_versions AS v ON v.id = r.version_id
+                WHERE r.barcode = ?
+                ORDER BY v.version_key ASC
+                """,
+                (barcode,),
+            ).fetchall()
+
+        points: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for row in rows:
+            version_key = str(row["version_key"])
+            if version_key in seen:
+                continue
+            seen.add(version_key)
+            points.append(dict(row))
+        return points
+
+    # ---------- review ----------
+
+    def review_record(self, record_id: int, action: str) -> dict[str, Any]:
+        if action not in ("clear", "restore"):
+            raise ReviewError("不支持的操作类型")
+
+        with self._connection() as connection:
+            row = connection.execute(
+                "SELECT id, version_id, anomaly_reasons "
+                "FROM price_records WHERE id = ?",
+                (record_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"价格记录 {record_id} 不存在")
+            if not row["anomaly_reasons"]:
+                raise ReviewError("该记录没有异常标记，无需审核")
+
+            if action == "clear":
+                connection.execute(
+                    """
+                    UPDATE price_records
+                    SET review_status = '正常', anomaly_cleared = 1,
+                        reviewed_at = ?
+                    WHERE id = ?
+                    """,
+                    (_now(), record_id),
+                )
+            else:
+                connection.execute(
+                    """
+                    UPDATE price_records
+                    SET review_status = '待审核', anomaly_cleared = 0,
+                        reviewed_at = NULL
+                    WHERE id = ?
+                    """,
+                    (record_id,),
+                )
+            version_id = int(row["version_id"])
+            self._refresh_stats(connection, version_id)
+
+        return {
+            "record": self.get_record(record_id),
+            "version": self.get_version(version_id),
+        }
+
+    # ---------- summary ----------
+
+    def get_summary(self, version_id: int) -> dict[str, Any]:
+        version = self.get_version(version_id)
+        with self._connection() as connection:
+            pending_reasons = connection.execute(
+                """
+                SELECT anomaly_reasons FROM price_records
+                WHERE version_id = ? AND review_status = '待审核'
+                """,
+                (version_id,),
+            ).fetchall()
+            manufacturers = connection.execute(
+                """
+                SELECT manufacturer AS name, COUNT(*) AS count
+                FROM price_records
+                WHERE version_id = ? AND manufacturer <> ''
+                GROUP BY manufacturer
+                ORDER BY count DESC, name ASC
+                """,
+                (version_id,),
+            ).fetchall()
+            price_classes = connection.execute(
+                """
+                SELECT price_class AS name, COUNT(*) AS count
+                FROM price_records
+                WHERE version_id = ? AND price_class <> ''
+                GROUP BY price_class
+                ORDER BY count DESC, name ASC
+                """,
+                (version_id,),
+            ).fetchall()
+
+        reason_counter: Counter[str] = Counter()
+        for row in pending_reasons:
+            for reason in str(row["anomaly_reasons"]).split("；"):
+                reason = reason.strip()
+                if reason:
+                    reason_counter[reason] += 1
+
+        return {
+            **version,
+            "manufacturers": [dict(row) for row in manufacturers],
+            "price_classes": [dict(row) for row in price_classes],
+            "reason_counts": [
+                {"reason": reason, "count": count}
+                for reason, count in reason_counter.most_common()
+            ],
+        }
+
+    # ---------- helpers ----------
+
+    def _enrich(
+        self, records: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        enriched: list[dict[str, Any]] = []
+        for record in records:
+            item = dict(record)
+            retail_diff = _diff(
+                item.get("market_retail_price"), item.get("wholesale_price")
+            )
+            circulation_diff = _diff(
+                item.get("market_circulation_price"),
+                item.get("wholesale_price"),
+            )
+            suggested_diff = _diff(
+                item.get("market_retail_price"),
+                item.get("suggested_retail_price"),
+            )
+            item["retail_wholesale_diff"] = retail_diff
+            item["circulation_wholesale_diff"] = circulation_diff
+            item["circulation_wholesale_pct"] = _pct(
+                circulation_diff, item.get("wholesale_price")
+            )
+            item["retail_suggested_diff"] = suggested_diff
+            item["retail_suggested_pct"] = _pct(
+                suggested_diff, item.get("suggested_retail_price")
+            )
+            item["price_relation"] = _relation_label(circulation_diff)
+            item["retail_relation"] = _retail_relation_label(suggested_diff)
+            enriched.append(item)
+        return enriched
+
+    def _refresh_stats(
+        self, connection: sqlite3.Connection, version_id: int
+    ) -> None:
+        connection.execute(
+            """
+            UPDATE price_versions SET
+                total_rows = (
+                    SELECT COUNT(*) FROM price_records
+                    WHERE version_id = :version_id
+                ),
+                normal_rows = (
+                    SELECT COUNT(*) FROM price_records
+                    WHERE version_id = :version_id
+                      AND review_status = '正常'
+                ),
+                pending_rows = (
+                    SELECT COUNT(*) FROM price_records
+                    WHERE version_id = :version_id
+                      AND review_status = '待审核'
+                ),
+                cleared_rows = (
+                    SELECT COUNT(*) FROM price_records
+                    WHERE version_id = :version_id
+                      AND anomaly_cleared = 1
+                ),
+                sku_count = (
+                    SELECT COUNT(DISTINCT barcode) FROM price_records
+                    WHERE version_id = :version_id AND barcode <> ''
+                ),
+                manufacturer_count = (
+                    SELECT COUNT(DISTINCT manufacturer) FROM price_records
+                    WHERE version_id = :version_id AND manufacturer <> ''
+                ),
+                price_class_count = (
+                    SELECT COUNT(DISTINCT price_class) FROM price_records
+                    WHERE version_id = :version_id AND price_class <> ''
+                ),
+                avg_wholesale_price = (
+                    SELECT COALESCE(ROUND(AVG(wholesale_price), 2), 0)
+                    FROM price_records WHERE version_id = :version_id
+                ),
+                avg_suggested_retail_price = (
+                    SELECT COALESCE(
+                        ROUND(AVG(suggested_retail_price), 2), 0
+                    )
+                    FROM price_records WHERE version_id = :version_id
+                ),
+                avg_market_retail_price = (
+                    SELECT COALESCE(
+                        ROUND(AVG(market_retail_price), 2), 0
+                    )
+                    FROM price_records WHERE version_id = :version_id
+                ),
+                avg_market_circulation_price = (
+                    SELECT COALESCE(
+                        ROUND(AVG(market_circulation_price), 2), 0
+                    )
+                    FROM price_records WHERE version_id = :version_id
+                ),
+                avg_retail_wholesale_diff = (
+                    SELECT COALESCE(
+                        ROUND(
+                            AVG(market_retail_price - wholesale_price), 2
+                        ),
+                        0
+                    )
+                    FROM price_records
+                    WHERE version_id = :version_id
+                      AND market_retail_price IS NOT NULL
+                      AND wholesale_price IS NOT NULL
+                ),
+                inversion_count = (
+                    SELECT COUNT(*) FROM price_records
+                    WHERE version_id = :version_id
+                      AND market_circulation_price IS NOT NULL
+                      AND wholesale_price IS NOT NULL
+                      AND ROUND(
+                          market_circulation_price - wholesale_price, 2
+                      ) < 0
+                ),
+                premium_count = (
+                    SELECT COUNT(*) FROM price_records
+                    WHERE version_id = :version_id
+                      AND market_circulation_price IS NOT NULL
+                      AND wholesale_price IS NOT NULL
+                      AND ROUND(
+                          market_circulation_price - wholesale_price, 2
+                      ) > 0
+                ),
+                flat_count = (
+                    SELECT COUNT(*) FROM price_records
+                    WHERE version_id = :version_id
+                      AND market_circulation_price IS NOT NULL
+                      AND wholesale_price IS NOT NULL
+                      AND ROUND(
+                          market_circulation_price - wholesale_price, 2
+                      ) = 0
+                )
+            WHERE id = :version_id
+            """,
+            {"version_id": version_id},
+        )
+
+
+def _diff(left: Any, right: Any) -> float | None:
+    if left is None or right is None:
+        return None
+    return round(float(left) - float(right), 2)
+
+
+def _pct(diff: float | None, base: Any) -> float | None:
+    if diff is None or base is None:
+        return None
+    base_value = float(base)
+    if base_value == 0:
+        return None
+    return round(diff / base_value * 100, 2)
+
+
+def _relation_label(diff: float | None) -> str | None:
+    if diff is None:
+        return None
+    if diff < 0:
+        return "倒挂"
+    if diff > 0:
+        return "溢价"
+    return "持平"
+
+
+def _retail_relation_label(diff: float | None) -> str | None:
+    if diff is None:
+        return None
+    if diff < 0:
+        return "低于建议"
+    if diff > 0:
+        return "高于建议"
+    return "等于建议"
+
+
+def _match_relation(item: dict[str, Any], relation: str) -> bool:
+    if not relation or relation == "all":
+        return True
+    if relation == "inversion":
+        return item["price_relation"] == "倒挂"
+    if relation == "premium":
+        return item["price_relation"] == "溢价"
+    if relation == "flat":
+        return item["price_relation"] == "持平"
+    if relation == "retail_below":
+        diff = item.get("retail_wholesale_diff")
+        return diff is not None and diff < 0
+    return True
+
+
+def _sort_items(
+    items: list[dict[str, Any]], field: str, order: str
+) -> list[dict[str, Any]]:
+    descending = order.lower() == "desc"
+    non_null = [item for item in items if item.get(field) is not None]
+    nulls = [item for item in items if item.get(field) is None]
+
+    def key(item: dict[str, Any]) -> Any:
+        value = item[field]
+        return value.lower() if isinstance(value, str) else value
+
+    non_null.sort(key=key, reverse=descending)
+    return non_null + nulls

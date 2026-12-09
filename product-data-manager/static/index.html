@@ -13,7 +13,7 @@
         <div class="brand-mark">数</div>
         <div class="brand-text">
           <strong>数据管理</strong>
-          <span>本地版 · 商品 / 积分 / 档案 / 库存</span>
+          <span>本地版 · 商品 / 积分 / 档案 / 库存 / 价格</span>
         </div>
       </div>
 
@@ -50,6 +50,14 @@
                   fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
           </svg>
           商品库存
+        </button>
+        <button class="module-btn" data-module="price" type="button" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path d="M4.5 12.5 12.5 4.5H20v7.5l-8 8-7.5-7.5Z"
+                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            <circle cx="16" cy="8" r="1.4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+          </svg>
+          采集价格
         </button>
       </div>
 
@@ -251,6 +259,23 @@
       <div class="modal-actions">
         <button id="dateCancel" class="btn btn-ghost" type="button">取消</button>
         <button id="dateConfirm" class="btn btn-primary" type="button">确认上传</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="monthOverlay" class="modal-overlay hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="monthTitle">
+      <h2 id="monthTitle">确认价格归属月份</h2>
+      <p id="monthText">文件格式校验通过。请确认这份价格数据所属的年份和月份。</p>
+      <div id="monthSummary" class="month-summary"></div>
+      <label class="date-field" for="monthInput">
+        <span>归属月份</span>
+        <input id="monthInput" type="month">
+      </label>
+      <div id="monthWarnings" class="settings-error hidden"></div>
+      <div class="modal-actions">
+        <button id="monthCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="monthConfirm" class="btn btn-primary" type="button">确认上传</button>
       </div>
     </div>
   </div>
