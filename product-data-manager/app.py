@@ -35,6 +35,12 @@ from core.price_cleaner import (
 )
 from core.price_exporter import build_price_export
 from core.price_storage import PriceStorage
+from core.product_point_exporter import build_product_point_export
+from core.product_point_storage import (
+    ProductPointConflictError,
+    ProductPointError,
+    ProductPointStorage,
+)
 from core.point_range_storage import (
     DEFAULT_PLAN_DATE,
     POINT_RANGE_METRIC,
@@ -60,6 +66,7 @@ customer_store = CustomerStorage(store.db_path)
 archive_store = ArchiveStorage(store.db_path)
 inventory_store = InventoryStorage(store.db_path)
 price_store = PriceStorage(store.db_path)
+product_point_store = ProductPointStorage(store.db_path)
 point_range_store = PointRangeStorage(store.db_path)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -129,6 +136,19 @@ class PriceQuery(BaseModel):
 class PointRangePayload(BaseModel):
     boundaries: list[int]
     base_version_id: int | None = None
+    base_revision: int | None = None
+
+
+class ProductPointEntryPayload(BaseModel):
+    item_id: int
+    is_enabled: bool = False
+    is_manual: bool = False
+    current_points: int = 0
+
+
+class ProductPointSavePayload(BaseModel):
+    entries: list[ProductPointEntryPayload]
+    base_date: str | None = None
     base_revision: int | None = None
 
 
@@ -784,6 +804,12 @@ async def upload_price(
 
         result = clean_price_file(temp_path, filename, version_key)
         version = price_store.create_version(result)
+        try:
+            product_point_store.create_from_price_version(
+                version, price_store.get_all_records(version["id"])
+            )
+        except Exception as exc:  # noqa: BLE001 - 价格已入库，积分生成失败需提示
+            version["product_point_error"] = str(exc)
     except CleanError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except VersionExistsError as exc:
@@ -868,6 +894,93 @@ def export_price_version(version_id: int) -> Response:
     }
     return Response(
         content=data,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
+        headers=headers,
+    )
+
+
+@app.get("/api/product-points/versions")
+def list_product_point_versions() -> list[dict]:
+    return product_point_store.list_versions()
+
+
+@app.get("/api/product-points/versions/{version_id}")
+def get_product_point_version(version_id: int) -> dict:
+    try:
+        return product_point_store.get_version_detail(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/product-points/small-versions/{small_version_id}")
+def get_product_point_small_version(small_version_id: int) -> dict:
+    try:
+        return product_point_store.get_small_version(small_version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/product-points/versions/{version_id}/save")
+def save_product_point_version(
+    version_id: int, payload: ProductPointSavePayload
+) -> dict:
+    try:
+        return product_point_store.save_version(
+            version_id,
+            [entry.model_dump() for entry in payload.entries],
+            base_date=payload.base_date,
+            base_revision=payload.base_revision,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProductPointConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ProductPointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/product-points/versions/{version_id}")
+def delete_product_point_version(version_id: int) -> dict[str, str]:
+    try:
+        product_point_store.delete_version(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"status": "deleted"}
+
+
+@app.get("/api/product-points/versions/{version_id}/export")
+def export_product_point_version(
+    version_id: int, small_version_id: int | None = None
+) -> Response:
+    try:
+        data = product_point_store.get_export_data(
+            version_id, small_version_id
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProductPointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    version = data["version"]
+    small_version = data["small_version"]
+    content = build_product_point_export(
+        version, small_version, data["entries"]
+    )
+    filename = f"培育商品积分_{version['version_key']}"
+    if small_version:
+        filename += f"_{small_version['version_date']}"
+    else:
+        filename += "_草稿"
+    headers = {
+        "Content-Disposition": (
+            "attachment; filename*=UTF-8''" + quote(filename + ".xlsx")
+        )
+    }
+    return Response(
+        content=content,
         media_type=(
             "application/vnd.openxmlformats-officedocument."
             "spreadsheetml.sheet"

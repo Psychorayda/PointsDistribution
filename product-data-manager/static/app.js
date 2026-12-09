@@ -1203,6 +1203,25 @@
         { label: "零售执行", value: formatText(item.retail_relation) },
       ],
     },
+    points: {
+      key: "points",
+      label: "商品积分",
+      apiBase: "/api/product-points",
+      uploadEndpoint: "",
+      queryEndpoint: () => "",
+      exportEndpoint: (versionId) =>
+        `/api/product-points/versions/${versionId}/export`,
+      searchPlaceholder: "搜索商品名称、条码或生产厂商",
+      uploadTitle: "商品积分由价格数据自动生成",
+      uploadHint: "价格上传后自动联动生成，无需单独上传",
+      uploadNote: "价格数据更新后自动生成大版本",
+      emptyText: "请先在采集价格模块上传价格数据",
+      minWidth: 1480,
+      columns: [],
+      filters: [],
+      summaryCards: () => [],
+      detailFields: () => [],
+    },
   };
 
   const state = {
@@ -1228,6 +1247,29 @@
     defaultPlanDate: "",
     draft: [],
     error: "",
+  };
+
+  const pointsState = {
+    versions: [],
+    activeVersionId: null,
+    detail: null,
+    entries: [],
+    filtered: [],
+    page: 1,
+    pageSize: PAGE_SIZE,
+    filters: {
+      search: "",
+      manufacturer: "",
+      price_class: "",
+      price_subclass: "",
+      inversion: false,
+    },
+    selection: new Set(),
+    readOnly: false,
+    mode: "draft",
+    currentSmallVersion: null,
+    dirty: false,
+    saving: false,
   };
 
   let viewSeq = 0;
@@ -1302,6 +1344,33 @@
     uploadTitle: document.querySelector("#uploadTrigger .upload-title"),
     uploadHint: document.querySelector("#uploadTrigger .upload-hint"),
     uploadNote: document.querySelector("#uploadTrigger .upload-note"),
+    pointsView: $("pointsView"),
+    pointsSummary: $("pointsSummary"),
+    pointsSearch: $("pointsSearch"),
+    pointsFilterGroup: $("pointsFilterGroup"),
+    pointsInversionFilter: $("pointsInversionFilter"),
+    pointsResetFilters: $("pointsResetFilters"),
+    pointsSave: $("pointsSave"),
+    pointsBatchBar: $("pointsBatchBar"),
+    pointsSelectionInfo: $("pointsSelectionInfo"),
+    pointsBatchEnable: $("pointsBatchEnable"),
+    pointsBatchDisable: $("pointsBatchDisable"),
+    pointsBatchManual: $("pointsBatchManual"),
+    pointsBatchClass: $("pointsBatchClass"),
+    pointsBatchClear: $("pointsBatchClear"),
+    pointsNotice: $("pointsNotice"),
+    pointsTable: $("pointsTable"),
+    pointsHeadRow: $("pointsHeadRow"),
+    pointsBody: $("pointsBody"),
+    pointsEmpty: $("pointsEmpty"),
+    pointsEmptyTitle: $("pointsEmptyTitle"),
+    pointsEmptyText: $("pointsEmptyText"),
+    pointsPageInfo: $("pointsPageInfo"),
+    pointsPrevPage: $("pointsPrevPage"),
+    pointsNextPage: $("pointsNextPage"),
+    pointsHistoryList: $("pointsHistoryList"),
+    pointsHistoryCount: $("pointsHistoryCount"),
+    pointsBackToDraft: $("pointsBackToDraft"),
   };
 
   const TRASH_ICON = `
@@ -1443,6 +1512,7 @@
   }
 
   function updateModuleUI() {
+    const isPoints = state.module === "points";
     for (const button of els.moduleButtons) {
       const active = button.dataset.module === state.module;
       button.classList.toggle("active", active);
@@ -1454,6 +1524,15 @@
     ).join(",");
     els.uploadNote.textContent =
       config().uploadNote || "按文件名时间戳自动生成版本";
+    els.pointsView.classList.toggle("hidden", !isPoints);
+    els.summaryCards.classList.toggle("hidden", isPoints);
+    els.dataToolbar.classList.toggle("hidden", isPoints);
+    els.tablePanel.classList.toggle("hidden", isPoints);
+    els.uploadTrigger.classList.toggle("hidden", isPoints);
+    els.exportBtn.classList.toggle("hidden", false);
+    if (isPoints) {
+      els.reasonBar.classList.add("hidden");
+    }
     document.title = `${config().label} · 数据管理`;
     setUploading(false);
   }
@@ -1502,6 +1581,10 @@
   async function activateModule(moduleKey) {
     if (settingsState.active) {
       exitSettings();
+    }
+    if (moduleKey === "points") {
+      await activatePointsModule();
+      return;
     }
     if (state.module === moduleKey && state.initialized) {
       return;
@@ -2709,6 +2792,13 @@
         "success",
         5200
       );
+      if (version.product_point_error) {
+        toast(
+          `价格已导入，但商品积分生成失败：${version.product_point_error}`,
+          "error",
+          8000
+        );
+      }
       state.activeVersionId = version.id;
       await loadVersions(version.id);
     } catch (error) {
@@ -3050,6 +3140,7 @@
     closeMonthModal();
 
     els.settingsView.classList.remove("hidden");
+    els.pointsView.classList.add("hidden");
     els.summaryCards.classList.add("hidden");
     els.reasonBar.classList.add("hidden");
     els.dataToolbar.classList.add("hidden");
@@ -3074,15 +3165,22 @@
     settingsState.active = false;
 
     els.settingsView.classList.add("hidden");
-    els.summaryCards.classList.remove("hidden");
-    els.dataToolbar.classList.remove("hidden");
-    els.tablePanel.classList.remove("hidden");
+    const isPoints = state.module === "points";
+    els.pointsView.classList.toggle("hidden", !isPoints);
+    els.summaryCards.classList.toggle("hidden", isPoints);
+    els.dataToolbar.classList.toggle("hidden", isPoints);
+    els.tablePanel.classList.toggle("hidden", isPoints);
     els.exportBtn.classList.remove("hidden");
-    els.uploadTrigger.classList.remove("hidden");
+    els.uploadTrigger.classList.toggle("hidden", isPoints);
     els.versionSection.classList.remove("hidden");
     els.settingsButton.classList.remove("active");
 
-    if (state.summary) {
+    if (isPoints && pointsState.detail) {
+      updatePointsHeader();
+      updatePointsSummary();
+      updatePointsControls();
+      renderPointsNotice();
+    } else if (state.summary) {
       renderSummary(state.summary);
       updateHeader(state.summary);
     } else {
@@ -3215,6 +3313,1106 @@
     toast(`已新增分界点 ${value}，保存后生效`, "success", 3000);
   }
 
+  // ---------- product points ----------
+
+  let pointsSearchTimer = null;
+
+  function pointsHasUnsavedChanges() {
+    return (
+      state.module === "points" &&
+      pointsState.dirty &&
+      !pointsState.readOnly
+    );
+  }
+
+  function guardPointsDirty(action) {
+    if (!pointsHasUnsavedChanges()) {
+      return false;
+    }
+    openConfirm({
+      title: "放弃未保存的修改？",
+      text: "当前本期积分有未保存的修改，继续操作将丢失这些修改。",
+      confirmLabel: "放弃修改",
+      danger: true,
+      action,
+    });
+    return true;
+  }
+
+  async function activatePointsModule() {
+    if (state.module === "points" && state.initialized) {
+      return;
+    }
+    state.module = "points";
+    state.initialized = true;
+    state.versions = [];
+    state.activeVersionId = null;
+    state.summary = null;
+    state.total = 0;
+    state.page = 1;
+    viewSeq += 1;
+
+    closeDrawer();
+    closeConfirm();
+    closeDateModal();
+    closeMonthModal();
+
+    pointsState.activeVersionId = null;
+    pointsState.detail = null;
+    pointsState.entries = [];
+    pointsState.filtered = [];
+    pointsState.selection.clear();
+    pointsState.readOnly = false;
+    pointsState.mode = "draft";
+    pointsState.currentSmallVersion = null;
+    pointsState.dirty = false;
+    pointsState.page = 1;
+    pointsState.filters = {
+      search: "",
+      manufacturer: "",
+      price_class: "",
+      price_subclass: "",
+      inversion: false,
+    };
+
+    updateModuleUI();
+    clearPointsView();
+    await loadPointsVersions();
+  }
+
+  function clearPointsView() {
+    els.versionTitle.textContent = "培育商品积分";
+    els.versionMeta.textContent = "请选择一个商品积分大版本";
+    els.pointsSummary.replaceChildren();
+    els.pointsHeadRow.replaceChildren();
+    els.pointsBody.replaceChildren();
+    els.pointsFilterGroup.replaceChildren();
+    els.pointsSearch.value = "";
+    els.pointsInversionFilter.checked = false;
+    els.pointsHistoryList.replaceChildren();
+    els.pointsHistoryCount.textContent = "0";
+    els.pointsPageInfo.textContent = "—";
+    els.pointsPrevPage.disabled = true;
+    els.pointsNextPage.disabled = true;
+    els.pointsSave.disabled = true;
+    els.pointsBatchBar.classList.add("hidden");
+    els.pointsNotice.classList.add("hidden");
+    els.pointsNotice.textContent = "";
+    els.pointsBackToDraft.classList.add("hidden");
+    els.exportBtn.disabled = true;
+    setPointsEmpty(
+      true,
+      "暂无商品积分",
+      "请先在采集价格模块上传价格数据"
+    );
+  }
+
+  function setPointsEmpty(show, title = "", text = "") {
+    els.pointsEmpty.classList.toggle("hidden", !show);
+    const panel = els.pointsTable.closest(".points-panel");
+    if (panel) {
+      panel.classList.toggle("is-empty", show);
+    }
+    if (show) {
+      els.pointsEmptyTitle.textContent = title;
+      els.pointsEmptyText.textContent = text;
+    }
+  }
+
+  async function loadPointsVersions(selectId = null) {
+    const moduleKey = state.module;
+    let versions;
+    try {
+      versions = await api("/api/product-points/versions");
+    } catch (error) {
+      toast(`无法读取商品积分版本：${error.message}`, "error", 6000);
+      return;
+    }
+    if (moduleKey !== state.module) {
+      return;
+    }
+
+    pointsState.versions = versions;
+    renderPointsVersions();
+
+    if (!versions.length) {
+      clearPointsView();
+      return;
+    }
+
+    let targetId = selectId;
+    if (!targetId) {
+      const stillExists = versions.some(
+        (version) => version.id === pointsState.activeVersionId
+      );
+      targetId = stillExists
+        ? pointsState.activeVersionId
+        : versions[0].id;
+    }
+    await selectPointsVersion(targetId, { force: true });
+  }
+
+  function renderPointsVersions() {
+    els.versionCount.textContent = String(pointsState.versions.length);
+    els.versionList.replaceChildren();
+
+    if (!pointsState.versions.length) {
+      const empty = document.createElement("div");
+      empty.className = "side-empty";
+      empty.textContent = "暂无商品积分版本";
+      els.versionList.append(empty);
+      return;
+    }
+
+    for (const version of pointsState.versions) {
+      const item = document.createElement("div");
+      item.className = "version-item";
+      if (version.id === pointsState.activeVersionId) {
+        item.classList.add("active");
+      }
+      item.tabIndex = 0;
+      item.setAttribute("role", "button");
+      item.setAttribute(
+        "aria-label",
+        `查看 ${version.version_key} 商品积分版本`
+      );
+
+      const top = document.createElement("div");
+      top.className = "version-top";
+
+      const time = document.createElement("span");
+      time.className = "version-time";
+      time.textContent = version.version_key;
+
+      const deleteButton = document.createElement("button");
+      deleteButton.type = "button";
+      deleteButton.className = "icon-btn";
+      deleteButton.title = "删除此商品积分版本";
+      deleteButton.setAttribute("aria-label", "删除此商品积分版本");
+      deleteButton.innerHTML = TRASH_ICON;
+      deleteButton.addEventListener("click", (event) => {
+        event.stopPropagation();
+        askDeletePointsVersion(version);
+      });
+
+      top.append(time, deleteButton);
+
+      const file = document.createElement("div");
+      file.className = "version-file";
+      file.textContent = version.price_version_deleted
+        ? "来源价格版本已删除"
+        : `价格版本 ${version.price_version_key || "—"}`;
+      file.title = file.textContent;
+
+      const chips = document.createElement("div");
+      chips.className = "version-chips";
+      chips.append(miniChip(`品规 ${version.item_count}`));
+      if (version.inversion_count > 0) {
+        chips.append(miniChip(`倒挂 ${version.inversion_count}`, true));
+      }
+      chips.append(miniChip(`小版本 ${version.small_version_count}`));
+
+      item.append(top, file, chips);
+      item.addEventListener("click", () => {
+        if (
+          guardPointsDirty(() =>
+            selectPointsVersion(version.id, { force: true })
+          )
+        ) {
+          return;
+        }
+        selectPointsVersion(version.id);
+      });
+      item.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          item.click();
+        }
+      });
+
+      els.versionList.append(item);
+    }
+  }
+
+  async function selectPointsVersion(versionId, options = {}) {
+    if (!versionId) {
+      return;
+    }
+    if (!options.force && guardPointsDirty(() => {
+      selectPointsVersion(versionId, { force: true });
+    })) {
+      return;
+    }
+
+    pointsState.activeVersionId = versionId;
+    state.activeVersionId = versionId;
+    pointsState.page = 1;
+    pointsState.selection.clear();
+    renderPointsVersions();
+    setLoading(true);
+
+    try {
+      const detail = await api(
+        `/api/product-points/versions/${versionId}`
+      );
+      if (
+        state.module !== "points" ||
+        pointsState.activeVersionId !== versionId
+      ) {
+        return;
+      }
+      applyPointsDetail(detail);
+    } catch (error) {
+      toast(error.message, "error", 6000);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function applyPointsDetail(detail) {
+    pointsState.detail = detail;
+    pointsState.entries = detail.entries || [];
+    pointsState.mode = detail.mode;
+    pointsState.currentSmallVersion = detail.current_small_version || null;
+    pointsState.readOnly =
+      !detail.is_latest ||
+      detail.mode === "history" ||
+      detail.mode === "empty";
+    pointsState.dirty = false;
+    pointsState.selection.clear();
+    pointsState.page = 1;
+
+    const versionIndex = pointsState.versions.findIndex(
+      (version) => version.id === detail.version.id
+    );
+    if (versionIndex >= 0) {
+      pointsState.versions[versionIndex] = {
+        ...pointsState.versions[versionIndex],
+        ...detail.version,
+      };
+    }
+    renderPointsVersions();
+
+    updatePointsHeader();
+    renderPointsFilters();
+    computePointsFiltered();
+    renderPointsTable();
+    renderPointsHistory();
+    updatePointsSummary();
+    updatePointsControls();
+    renderPointsNotice();
+  }
+
+  function updatePointsHeader() {
+    const detail = pointsState.detail;
+    if (!detail) {
+      return;
+    }
+    const version = detail.version;
+    const priceText = version.price_version_deleted
+      ? "来源价格版本已删除"
+      : `价格版本 ${version.price_version_key}`;
+    const readOnlyText = pointsState.readOnly ? " · 历史版本只读" : "";
+    els.versionTitle.textContent =
+      `培育商品积分 ${version.version_key}`;
+    els.versionMeta.textContent =
+      `${priceText} · ${version.source_filename || "—"} · ` +
+      `生成于 ${version.created_at} · 品规 ${version.item_count} · ` +
+      `倒挂 ${version.inversion_count}${readOnlyText}`;
+    els.exportBtn.disabled = false;
+  }
+
+  function renderPointsNotice() {
+    const detail = pointsState.detail;
+    if (!detail) {
+      els.pointsNotice.classList.add("hidden");
+      return;
+    }
+    const messages = [];
+    if (pointsState.readOnly) {
+      messages.push(
+        "当前为历史版本，只读；如需修改请点击“返回本期编辑”。"
+      );
+    }
+    if (detail.version.price_version_deleted) {
+      messages.push("来源价格版本已删除，商品积分快照仍保留。");
+    }
+    if (pointsState.mode === "today") {
+      messages.push(
+        "今天已有小版本，保存将覆盖当天版本并递增修订号。"
+      );
+    }
+    if (!messages.length) {
+      els.pointsNotice.classList.add("hidden");
+      els.pointsNotice.textContent = "";
+      return;
+    }
+    els.pointsNotice.textContent = messages.join(" ");
+    els.pointsNotice.classList.remove("hidden");
+  }
+
+  function renderPointsFilters() {
+    els.pointsFilterGroup.replaceChildren();
+    const entries = pointsState.entries || [];
+    const manufacturers = Array.from(
+      new Set(entries.map((entry) => entry.manufacturer).filter(Boolean))
+    ).sort((left, right) => left.localeCompare(right, "zh-CN"));
+    const classes = Array.from(
+      new Set(entries.map((entry) => entry.price_class).filter(Boolean))
+    ).sort((left, right) => left.localeCompare(right, "zh-CN"));
+    const subclasses = Array.from(
+      new Set(
+        entries.map((entry) => entry.price_subclass).filter(Boolean)
+      )
+    ).sort((left, right) => left.localeCompare(right, "zh-CN"));
+
+    els.pointsSearch.value = pointsState.filters.search;
+    els.pointsInversionFilter.checked = pointsState.filters.inversion;
+
+    const addSelect = (key, allLabel, options) => {
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", allLabel);
+      const all = document.createElement("option");
+      all.value = "";
+      all.textContent = allLabel;
+      select.append(all);
+      for (const option of options) {
+        const element = document.createElement("option");
+        element.value = option;
+        element.textContent = option;
+        select.append(element);
+      }
+      select.value = pointsState.filters[key] || "";
+      if (select.value !== (pointsState.filters[key] || "")) {
+        pointsState.filters[key] = "";
+        select.value = "";
+      }
+      select.addEventListener("change", () => {
+        pointsState.filters[key] = select.value;
+        pointsFiltersChanged();
+      });
+      els.pointsFilterGroup.append(select);
+    };
+
+    addSelect("manufacturer", "全部生产厂商", manufacturers);
+    addSelect("price_class", "全部价类", classes);
+    addSelect("price_subclass", "全部价类细分", subclasses);
+  }
+
+  function pointsFiltersChanged() {
+    pointsState.selection.clear();
+    pointsState.page = 1;
+    computePointsFiltered();
+    renderPointsTable();
+    updatePointsSummary();
+    updatePointsControls();
+  }
+
+  function computePointsFiltered() {
+    const filters = pointsState.filters;
+    const keyword = String(filters.search || "").trim().toLowerCase();
+    pointsState.filtered = (pointsState.entries || []).filter((entry) => {
+      if (keyword) {
+        const text = [
+          entry.name,
+          entry.barcode,
+          entry.manufacturer,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!text.includes(keyword)) {
+          return false;
+        }
+      }
+      if (
+        filters.manufacturer &&
+        entry.manufacturer !== filters.manufacturer
+      ) {
+        return false;
+      }
+      if (
+        filters.price_class &&
+        entry.price_class !== filters.price_class
+      ) {
+        return false;
+      }
+      if (
+        filters.price_subclass &&
+        entry.price_subclass !== filters.price_subclass
+      ) {
+        return false;
+      }
+      if (
+        filters.inversion &&
+        !(entry.spread !== null && entry.spread < 0)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }
+
+  function renderPointsTable() {
+    els.pointsHeadRow.replaceChildren();
+
+    const headCheck = document.createElement("th");
+    headCheck.className = "points-check";
+    const headCheckbox = document.createElement("input");
+    headCheckbox.type = "checkbox";
+    headCheckbox.disabled = pointsState.readOnly;
+    const allSelected =
+      pointsState.filtered.length > 0 &&
+      pointsState.filtered.every((entry) =>
+        pointsState.selection.has(entry.item_id)
+      );
+    const someSelected = pointsState.filtered.some((entry) =>
+      pointsState.selection.has(entry.item_id)
+    );
+    headCheckbox.checked = allSelected;
+    headCheckbox.indeterminate = !allSelected && someSelected;
+    headCheckbox.addEventListener("change", () => {
+      if (headCheckbox.checked) {
+        for (const entry of pointsState.filtered) {
+          pointsState.selection.add(entry.item_id);
+        }
+      } else {
+        for (const entry of pointsState.filtered) {
+          pointsState.selection.delete(entry.item_id);
+        }
+      }
+      renderPointsTable();
+      updatePointsControls();
+    });
+    headCheck.append(headCheckbox);
+    els.pointsHeadRow.append(headCheck);
+
+    const columns = [
+      ["序号", "points-num"],
+      ["商品名称", ""],
+      ["生产厂商", ""],
+      ["价类", ""],
+      ["价类细分", ""],
+      ["批发价", "points-num"],
+      ["亏损积分", "points-num"],
+      ["基础积分", "points-num"],
+      ["测算积分", "points-num"],
+      ["上期积分", "points-num"],
+      ["本期积分", "points-num"],
+      ["是否启用", "points-flag"],
+      ["是否人工赋分", "points-flag"],
+    ];
+    for (const [label, className] of columns) {
+      const th = document.createElement("th");
+      th.textContent = label;
+      if (className) {
+        th.className = className;
+      }
+      els.pointsHeadRow.append(th);
+    }
+
+    els.pointsBody.replaceChildren();
+    const total = pointsState.filtered.length;
+    const totalPages = Math.max(
+      1,
+      Math.ceil(total / pointsState.pageSize)
+    );
+    if (pointsState.page > totalPages) {
+      pointsState.page = totalPages;
+    }
+    const start = (pointsState.page - 1) * pointsState.pageSize;
+    const items = pointsState.filtered.slice(
+      start,
+      start + pointsState.pageSize
+    );
+
+    if (!items.length) {
+      setPointsEmpty(
+        true,
+        pointsState.entries.length
+          ? "没有匹配的商品"
+          : "该版本暂无品规",
+        pointsState.entries.length
+          ? "请调整搜索关键词或筛选条件后重试"
+          : "请确认价格版本中是否有有效数据"
+      );
+      renderPointsPagination();
+      return;
+    }
+
+    setPointsEmpty(false);
+    const fragment = document.createDocumentFragment();
+    for (const entry of items) {
+      fragment.append(renderPointsRow(entry));
+    }
+    els.pointsBody.append(fragment);
+    renderPointsPagination();
+  }
+
+  function renderPointsRow(entry) {
+    const tr = document.createElement("tr");
+    tr.classList.toggle("is-disabled", !entry.is_enabled);
+
+    const checkCell = document.createElement("td");
+    checkCell.className = "points-check";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = pointsState.selection.has(entry.item_id);
+    checkbox.disabled = pointsState.readOnly;
+    checkbox.setAttribute(
+      "aria-label",
+      `选择 ${entry.name || "商品"}`
+    );
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) {
+        pointsState.selection.add(entry.item_id);
+      } else {
+        pointsState.selection.delete(entry.item_id);
+      }
+      renderPointsTable();
+      updatePointsControls();
+    });
+    checkCell.append(checkbox);
+    tr.append(checkCell);
+
+    const addTextCell = (value, className = "") => {
+      const td = document.createElement("td");
+      if (className) {
+        td.className = className;
+      }
+      td.textContent = value;
+      tr.append(td);
+      return td;
+    };
+
+    addTextCell(String(entry.seq), "points-num");
+    addTextCell(entry.name || "—", "points-name");
+    addTextCell(entry.manufacturer || "—");
+    const classCell = document.createElement("td");
+    const classChip = document.createElement("span");
+    classChip.className = "class-chip";
+    classChip.textContent = entry.price_class || "—";
+    classCell.append(classChip);
+    tr.append(classCell);
+    addTextCell(entry.price_subclass || "—");
+
+    const priceCell = document.createElement("td");
+    priceCell.className = "points-num";
+    const priceText = document.createElement("span");
+    priceText.textContent = formatPrice(entry.wholesale_price);
+    if (entry.price_missing) {
+      priceText.className = "points-price-missing";
+      priceText.title = "批发价或流通价缺失，亏损/基础积分按 0 处理";
+    }
+    priceCell.append(priceText);
+    tr.append(priceCell);
+
+    addTextCell(formatPoints(entry.loss_points), "points-num");
+    addTextCell(formatPoints(entry.base_points), "points-num");
+    addTextCell(formatPoints(entry.estimated_points), "points-num");
+    addTextCell(formatPoints(entry.previous_points), "points-num");
+
+    const currentCell = document.createElement("td");
+    currentCell.className = "points-num";
+    if (pointsState.readOnly) {
+      const span = document.createElement("span");
+      span.className = "points-readonly-value";
+      span.textContent = formatPoints(entry.current_points);
+      currentCell.append(span);
+    } else {
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = "0";
+      input.step = "1";
+      input.value = String(entry.current_points ?? 0);
+      input.dataset.itemId = String(entry.item_id);
+      input.setAttribute(
+        "aria-label",
+        `${entry.name || "商品"}本期积分`
+      );
+      input.addEventListener("input", () => {
+        const raw = input.value.trim();
+        if (raw === "") {
+          markPointsInvalid(input, true);
+          return;
+        }
+        const value = Number(raw);
+        if (!Number.isInteger(value) || value < 0) {
+          markPointsInvalid(input, true);
+          return;
+        }
+        markPointsInvalid(input, false);
+        entry.current_points = value;
+        pointsState.dirty = true;
+        updatePointsSummary();
+        updatePointsControls();
+      });
+      input.addEventListener("blur", () => {
+        if (input.value.trim() === "") {
+          input.value = "0";
+          entry.current_points = 0;
+          markPointsInvalid(input, false);
+          pointsState.dirty = true;
+          updatePointsSummary();
+          updatePointsControls();
+        }
+      });
+      currentCell.append(input);
+    }
+    tr.append(currentCell);
+
+    const enabledCell = document.createElement("td");
+    enabledCell.className = "points-flag";
+    const enabled = document.createElement("input");
+    enabled.type = "checkbox";
+    enabled.checked = Boolean(entry.is_enabled);
+    enabled.disabled = pointsState.readOnly;
+    enabled.setAttribute(
+      "aria-label",
+      `${entry.name || "商品"}是否启用`
+    );
+    enabled.addEventListener("change", () => {
+      entry.is_enabled = enabled.checked;
+      tr.classList.toggle("is-disabled", !entry.is_enabled);
+      pointsState.dirty = true;
+      updatePointsSummary();
+      updatePointsControls();
+    });
+    enabledCell.append(enabled);
+    tr.append(enabledCell);
+
+    const manualCell = document.createElement("td");
+    manualCell.className = "points-flag";
+    const manual = document.createElement("input");
+    manual.type = "checkbox";
+    manual.checked = Boolean(entry.is_manual);
+    manual.disabled = pointsState.readOnly;
+    manual.setAttribute(
+      "aria-label",
+      `${entry.name || "商品"}是否人工赋分`
+    );
+    manual.addEventListener("change", () => {
+      entry.is_manual = manual.checked;
+      entry.estimated_points = entry.is_manual
+        ? entry.loss_based_points
+        : entry.class_points;
+      entry.current_points = entry.estimated_points;
+      pointsState.dirty = true;
+      renderPointsTable();
+      updatePointsSummary();
+      updatePointsControls();
+    });
+    manualCell.append(manual);
+    tr.append(manualCell);
+
+    return tr;
+  }
+
+  function markPointsInvalid(input, invalid) {
+    const cell = input.closest("td");
+    if (cell) {
+      cell.classList.toggle("is-invalid", invalid);
+    }
+  }
+
+  function syncPointsInputs() {
+    const byId = new Map(
+      pointsState.entries.map((entry) => [
+        String(entry.item_id),
+        entry,
+      ])
+    );
+    const inputs = els.pointsBody.querySelectorAll(
+      "input[data-item-id]"
+    );
+    for (const input of inputs) {
+      const entry = byId.get(input.dataset.itemId);
+      if (!entry) {
+        continue;
+      }
+      const raw = input.value.trim();
+      if (raw === "") {
+        input.value = "0";
+        entry.current_points = 0;
+        markPointsInvalid(input, false);
+        continue;
+      }
+      const value = Number(raw);
+      if (!Number.isInteger(value) || value < 0) {
+        markPointsInvalid(input, true);
+        return false;
+      }
+      markPointsInvalid(input, false);
+      entry.current_points = value;
+    }
+    return true;
+  }
+
+  function renderPointsPagination() {
+    const total = pointsState.filtered.length;
+    const totalPages = Math.max(
+      1,
+      Math.ceil(total / pointsState.pageSize)
+    );
+    els.pointsPageInfo.textContent = total
+      ? `共 ${total} 条 · 第 ${pointsState.page} / ${totalPages} 页`
+      : "共 0 条";
+    els.pointsPrevPage.disabled =
+      pointsState.page <= 1 || total === 0;
+    els.pointsNextPage.disabled =
+      total === 0 || pointsState.page >= totalPages;
+  }
+
+  function updatePointsSummary() {
+    const entries = pointsState.entries || [];
+    const enabled = entries.filter((entry) => entry.is_enabled);
+    const cards = [
+      {
+        label: "品规总数",
+        value: entries.length,
+        tone: "",
+        hint: "当前大版本全部品规",
+      },
+      {
+        label: "倒挂品规",
+        value: entries.filter(
+          (entry) => entry.spread !== null && entry.spread < 0
+        ).length,
+        tone: "red",
+        hint: "流通价差为负",
+      },
+      {
+        label: "启用商品",
+        value: enabled.length,
+        tone: "blue",
+        hint: "计入积分合计",
+      },
+      {
+        label: "启用测算积分",
+        value: formatPoints(
+          enabled.reduce(
+            (sum, entry) => sum + Number(entry.estimated_points || 0),
+            0
+          )
+        ),
+        tone: "blue",
+        hint: "仅统计已启用商品",
+      },
+      {
+        label: "启用本期积分",
+        value: formatPoints(
+          enabled.reduce(
+            (sum, entry) => sum + Number(entry.current_points || 0),
+            0
+          )
+        ),
+        tone: "green",
+        hint: "仅统计已启用商品",
+      },
+      {
+        label: "小版本数",
+        value: (pointsState.detail?.small_versions || []).length,
+        tone: "gray",
+        hint: "当天重复保存只算一个",
+      },
+    ];
+
+    els.pointsSummary.replaceChildren(
+      ...cards.map((card) => {
+        const element = document.createElement("div");
+        element.className = `summary-card ${card.tone || ""}`.trim();
+        const label = document.createElement("span");
+        label.className = "summary-label";
+        label.textContent = card.label;
+        const value = document.createElement("strong");
+        value.className = "summary-value";
+        value.textContent = String(card.value);
+        const hint = document.createElement("span");
+        hint.className = "summary-hint";
+        hint.textContent = card.hint;
+        element.append(label, value, hint);
+        return element;
+      })
+    );
+  }
+
+  function updatePointsControls() {
+    const readOnly = pointsState.readOnly;
+    const canSave =
+      !readOnly &&
+      !pointsState.saving &&
+      (pointsState.mode === "draft" || pointsState.dirty);
+    els.pointsSave.disabled = !canSave;
+    els.pointsSave.textContent =
+      pointsState.mode === "today"
+        ? "保存并覆盖今日版本"
+        : "保存本期积分";
+    els.pointsSave.classList.toggle("hidden", readOnly);
+    els.pointsBatchBar.classList.toggle(
+      "hidden",
+      readOnly || pointsState.selection.size === 0
+    );
+    els.pointsSelectionInfo.textContent =
+      `已选 ${pointsState.selection.size} 项`;
+    els.pointsBatchEnable.disabled = readOnly;
+    els.pointsBatchDisable.disabled = readOnly;
+    els.pointsBatchManual.disabled = readOnly;
+    els.pointsBatchClass.disabled = readOnly;
+    els.pointsBackToDraft.classList.toggle(
+      "hidden",
+      !(readOnly && pointsState.detail?.is_latest)
+    );
+    els.exportBtn.disabled = !pointsState.detail;
+  }
+
+  function renderPointsHistory() {
+    const list = pointsState.detail?.small_versions || [];
+    els.pointsHistoryCount.textContent = String(list.length);
+    els.pointsHistoryList.replaceChildren();
+
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "points-history-empty";
+      empty.textContent = "暂无已保存的小版本，保存后显示。";
+      els.pointsHistoryList.append(empty);
+      return;
+    }
+
+    for (const small of list) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "points-history-item";
+      const activeId = pointsState.currentSmallVersion?.id;
+      if (
+        activeId === small.id &&
+        (pointsState.mode === "today" ||
+          pointsState.mode === "history")
+      ) {
+        button.classList.add("active");
+      }
+
+      const date = document.createElement("span");
+      date.className = "points-history-date";
+      date.textContent = `${small.version_date} · 第 ${small.revision} 次保存`;
+      const meta = document.createElement("span");
+      meta.className = "points-history-meta";
+      meta.textContent =
+        `启用 ${small.enabled_count} 个 · ` +
+        `测算 ${formatPoints(small.enabled_estimated_total)} · ` +
+        `本期 ${formatPoints(small.enabled_current_total)}`;
+      button.append(date, meta);
+      button.addEventListener("click", () => {
+        if (
+          guardPointsDirty(() =>
+            viewPointsSmallVersion(small.id)
+          )
+        ) {
+          return;
+        }
+        viewPointsSmallVersion(small.id);
+      });
+      els.pointsHistoryList.append(button);
+    }
+  }
+
+  async function viewPointsSmallVersion(smallVersionId) {
+    if (!pointsState.activeVersionId) {
+      return;
+    }
+    setLoading(true);
+    try {
+      const data = await api(
+        `/api/product-points/small-versions/${smallVersionId}`
+      );
+      if (state.module !== "points") {
+        return;
+      }
+      pointsState.entries = data.entries || [];
+      pointsState.filtered = [];
+      pointsState.selection.clear();
+      pointsState.dirty = false;
+      pointsState.readOnly = true;
+      pointsState.mode = "history";
+      pointsState.currentSmallVersion = data.small_version;
+      pointsState.page = 1;
+      els.versionTitle.textContent =
+        `培育商品积分 ${data.version.version_key}`;
+      els.versionMeta.textContent =
+        `历史小版本 ${data.small_version.version_date} · ` +
+        `第 ${data.small_version.revision} 次保存 · 只读`;
+      els.exportBtn.disabled = false;
+      renderPointsFilters();
+      computePointsFiltered();
+      renderPointsTable();
+      renderPointsHistory();
+      updatePointsSummary();
+      updatePointsControls();
+      renderPointsNotice();
+    } catch (error) {
+      toast(error.message, "error", 6000);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function applyPointsBatch(mutator, message) {
+    if (pointsState.readOnly || !pointsState.selection.size) {
+      return;
+    }
+    for (const entry of pointsState.entries) {
+      if (pointsState.selection.has(entry.item_id)) {
+        mutator(entry);
+      }
+    }
+    pointsState.dirty = true;
+    renderPointsTable();
+    updatePointsSummary();
+    updatePointsControls();
+    toast(message, "success", 2600);
+  }
+
+  function askSavePoints() {
+    if (pointsState.readOnly || pointsState.saving) {
+      return;
+    }
+    if (!syncPointsInputs()) {
+      toast("本期积分必须为非负整数，请检查标注单元格", "error", 5000);
+      return;
+    }
+    const invalid = pointsState.entries.some(
+      (entry) =>
+        !Number.isInteger(entry.current_points) ||
+        entry.current_points < 0
+    );
+    if (invalid) {
+      toast("存在无效的本期积分，请检查后再保存", "error", 5000);
+      return;
+    }
+    const enabled = pointsState.entries.filter(
+      (entry) => entry.is_enabled
+    );
+    const existsToday = pointsState.mode === "today";
+    const detail = pointsState.detail;
+    const text =
+      `大版本：${detail.version.version_key}；` +
+      `小版本：${todayValue()}（今天）` +
+      (existsToday ? "，将覆盖当天版本" : "") +
+      `；品规：${pointsState.entries.length} 个；` +
+      `启用：${enabled.length} 个；` +
+      `启用本期积分合计：${formatPoints(
+        enabled.reduce(
+          (sum, entry) => sum + entry.current_points,
+          0
+        )
+      )}。保存后历史版本保持只读。`;
+    openConfirm({
+      title: "保存培育商品积分",
+      text,
+      confirmLabel: "确认保存",
+      danger: false,
+      action: savePoints,
+    });
+  }
+
+  async function savePoints() {
+    const detail = pointsState.detail;
+    if (!detail || pointsState.saving) {
+      return;
+    }
+    pointsState.saving = true;
+    updatePointsControls();
+    setLoading(true);
+    try {
+      const data = await api(
+        `/api/product-points/versions/${pointsState.activeVersionId}/save`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            entries: pointsState.entries.map((entry) => ({
+              item_id: entry.item_id,
+              is_enabled: Boolean(entry.is_enabled),
+              is_manual: Boolean(entry.is_manual),
+              current_points: Number(entry.current_points || 0),
+            })),
+            base_date:
+              pointsState.currentSmallVersion?.version_date || null,
+            base_revision:
+              pointsState.currentSmallVersion?.revision ?? null,
+          }),
+        }
+      );
+      if (state.module !== "points") {
+        return;
+      }
+      applyPointsDetail(data);
+      const small = data.current_small_version;
+      toast(
+        small
+          ? `已保存 ${small.version_date} 小版本（第 ${small.revision} 次保存）`
+          : "商品积分已保存",
+        "success",
+        4200
+      );
+    } catch (error) {
+      toast(error.message, "error", 6000);
+      if (error.message.includes("刷新")) {
+        await selectPointsVersion(pointsState.activeVersionId, {
+          force: true,
+        });
+      }
+    } finally {
+      pointsState.saving = false;
+      setLoading(false);
+      updatePointsControls();
+    }
+  }
+
+  function askDeletePointsVersion(version) {
+    openConfirm({
+      title: "删除商品积分大版本",
+      text:
+        `将删除 ${version.version_key} 商品积分大版本，` +
+        `包含 ${version.item_count} 个品规、` +
+        `${version.small_version_count} 个小版本及全部手工积分。` +
+        "删除后无法恢复。",
+      confirmLabel: "确认删除",
+      danger: true,
+      action: () => deletePointsVersion(version),
+    });
+  }
+
+  async function deletePointsVersion(version) {
+    setLoading(true);
+    try {
+      await api(`/api/product-points/versions/${version.id}`, {
+        method: "DELETE",
+      });
+      toast("商品积分大版本已删除", "success");
+      if (pointsState.activeVersionId === version.id) {
+        pointsState.activeVersionId = null;
+      }
+      await loadPointsVersions();
+    } catch (error) {
+      toast(error.message, "error", 6000);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function pointsExportUrl() {
+    if (!pointsState.activeVersionId) {
+      return "";
+    }
+    let url = `/api/product-points/versions/${pointsState.activeVersionId}/export`;
+    if (
+      pointsState.mode === "history" &&
+      pointsState.currentSmallVersion
+    ) {
+      url += `?small_version_id=${pointsState.currentSmallVersion.id}`;
+    }
+    return url;
+  }
+
   // ---------- events ----------
 
   function bindEvents() {
@@ -3224,6 +4422,9 @@
           return;
         }
         const target = button.dataset.module;
+        if (state.module === "points" && target === "points") {
+          return;
+        }
         if (settingsState.active && settingsHasUnsavedChanges()) {
           openConfirm({
             title: "放弃未保存的修改？",
@@ -3235,6 +4436,17 @@
               exitSettings();
               activateModule(target);
             },
+          });
+          return;
+        }
+        if (pointsHasUnsavedChanges()) {
+          openConfirm({
+            title: "放弃未保存的修改？",
+            text:
+              "当前商品积分有未保存的修改，切换模块后将丢失这些修改。",
+            confirmLabel: "放弃修改",
+            danger: true,
+            action: () => activateModule(target),
           });
           return;
         }
@@ -3311,6 +4523,15 @@
     });
 
     els.exportBtn.addEventListener("click", () => {
+      if (state.module === "points") {
+        const url = pointsExportUrl();
+        if (!url) {
+          return;
+        }
+        window.location.href = url;
+        toast("正在生成 Excel 文件…", "success", 2600);
+        return;
+      }
       if (!state.activeVersionId) {
         return;
       }
@@ -3359,8 +4580,100 @@
       }
     });
 
+    els.pointsSearch.addEventListener("input", () => {
+      if (pointsSearchTimer) {
+        clearTimeout(pointsSearchTimer);
+      }
+      pointsSearchTimer = setTimeout(() => {
+        pointsState.filters.search = els.pointsSearch.value.trim();
+        pointsFiltersChanged();
+      }, 260);
+    });
+
+    els.pointsInversionFilter.addEventListener("change", () => {
+      pointsState.filters.inversion =
+        els.pointsInversionFilter.checked;
+      pointsFiltersChanged();
+    });
+
+    els.pointsResetFilters.addEventListener("click", () => {
+      pointsState.filters = {
+        search: "",
+        manufacturer: "",
+        price_class: "",
+        price_subclass: "",
+        inversion: false,
+      };
+      pointsState.selection.clear();
+      pointsState.page = 1;
+      renderPointsFilters();
+      computePointsFiltered();
+      renderPointsTable();
+      updatePointsSummary();
+      updatePointsControls();
+    });
+
+    els.pointsPrevPage.addEventListener("click", () => {
+      if (pointsState.page > 1) {
+        pointsState.page -= 1;
+        renderPointsTable();
+      }
+    });
+
+    els.pointsNextPage.addEventListener("click", () => {
+      const totalPages = Math.max(
+        1,
+        Math.ceil(
+          pointsState.filtered.length / pointsState.pageSize
+        )
+      );
+      if (pointsState.page < totalPages) {
+        pointsState.page += 1;
+        renderPointsTable();
+      }
+    });
+
+    els.pointsSave.addEventListener("click", askSavePoints);
+    els.pointsBatchEnable.addEventListener("click", () => {
+      applyPointsBatch((entry) => {
+        entry.is_enabled = true;
+      }, "已批量启用所选商品");
+    });
+    els.pointsBatchDisable.addEventListener("click", () => {
+      applyPointsBatch((entry) => {
+        entry.is_enabled = false;
+      }, "已批量停用所选商品");
+    });
+    els.pointsBatchManual.addEventListener("click", () => {
+      applyPointsBatch((entry) => {
+        entry.is_manual = true;
+        entry.estimated_points = entry.loss_based_points;
+        entry.current_points = entry.estimated_points;
+      }, "已批量改为人工赋分");
+    });
+    els.pointsBatchClass.addEventListener("click", () => {
+      applyPointsBatch((entry) => {
+        entry.is_manual = false;
+        entry.estimated_points = entry.class_points;
+        entry.current_points = entry.estimated_points;
+      }, "已批量改为价类赋分");
+    });
+    els.pointsBatchClear.addEventListener("click", () => {
+      pointsState.selection.clear();
+      renderPointsTable();
+      updatePointsControls();
+    });
+    els.pointsBackToDraft.addEventListener("click", () => {
+      selectPointsVersion(pointsState.activeVersionId, {
+        force: true,
+      });
+    });
+
     window.addEventListener("beforeunload", (event) => {
-      if (settingsHasUnsavedChanges()) {
+      if (
+        settingsHasUnsavedChanges() ||
+        pointsHasUnsavedChanges()
+      ) {
         event.preventDefault();
         event.returnValue = "";
       }

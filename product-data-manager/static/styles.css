@@ -1685,6 +1685,234 @@ td.name-cell {
   color: #475467;
 }
 
+/* ---------- product points ---------- */
+
+.points-view {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  flex: 1;
+  overflow: auto;
+}
+
+.points-summary {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+}
+
+.points-toolbar .points-spacer {
+  flex: 1;
+  min-width: 12px;
+}
+
+.points-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: #475467;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.points-check input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--blue);
+}
+
+.points-batch-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 1px solid #b2ccff;
+  border-radius: 10px;
+  background: var(--blue-soft);
+  color: var(--blue-dark);
+}
+
+.points-batch-bar #pointsSelectionInfo {
+  margin-right: 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.points-notice {
+  padding: 9px 12px;
+  border: 1px solid #fedf89;
+  border-radius: 10px;
+  background: var(--amber-soft);
+  color: #93370d;
+  font-size: 12px;
+}
+
+.points-panel {
+  min-height: 320px;
+}
+
+.points-table {
+  min-width: 1480px;
+}
+
+.points-table tbody tr {
+  cursor: default;
+}
+
+.points-table tbody tr.is-disabled {
+  background: #fbfcfd;
+  color: #98a2b3;
+}
+
+.points-table tbody tr.is-disabled:hover {
+  background: #f6f8fb;
+}
+
+.points-table tbody tr.is-disabled .points-name {
+  color: #98a2b3;
+}
+
+.points-table th.points-check,
+.points-table td.points-check {
+  width: 38px;
+  text-align: center;
+}
+
+.points-table th.points-num,
+.points-table td.points-num {
+  text-align: right;
+}
+
+.points-table th.points-flag,
+.points-table td.points-flag {
+  text-align: center;
+}
+
+.points-table input[type="checkbox"] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--blue);
+}
+
+.points-table input[type="number"] {
+  width: 78px;
+  height: 28px;
+  padding: 0 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  outline: none;
+  background: #fff;
+  color: var(--ink);
+  font-size: 12px;
+  text-align: right;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.points-table input[type="number"]:focus {
+  border-color: #84adff;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.1);
+}
+
+.points-table input[type="number"]:disabled {
+  border-color: var(--line);
+  background: #f7f8fa;
+  color: #667085;
+}
+
+.points-table td.is-invalid input {
+  border-color: var(--red);
+  background: var(--red-soft);
+}
+
+.points-table .points-price-missing {
+  color: var(--amber);
+  font-weight: 600;
+}
+
+.points-table .points-readonly-value {
+  color: #475467;
+}
+
+.points-history {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.points-history-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.points-history-head h3 {
+  margin: 0;
+  font-size: 13px;
+}
+
+.points-history-head .btn {
+  margin-left: auto;
+}
+
+.points-history-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.points-history-empty {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.points-history-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 150px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #f9fafc;
+  color: #344054;
+  text-align: left;
+  transition: border-color 0.15s, background 0.15s;
+}
+
+.points-history-item:hover {
+  border-color: #84adff;
+  background: #f5f8ff;
+}
+
+.points-history-item.active {
+  border-color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.points-history-date {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.points-history-meta {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+@media (max-width: 1120px) {
+  .points-summary {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
 @media (max-width: 1120px) {
   .app {
     grid-template-columns: 250px minmax(0, 1fr);
