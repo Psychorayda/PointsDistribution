@@ -59,6 +59,13 @@
           </svg>
           采集价格
         </button>
+        <button class="module-btn" data-module="points" type="button" role="tab" aria-selected="false">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path d="m12 3 2.4 5.2L20 9l-4 4 1 5.8-5-2.8-5 2.8 1-5.8-4-4 5.6-.8L12 3Z"
+                  fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+          </svg>
+          商品积分
+        </button>
       </div>
 
       <button id="uploadTrigger" class="upload-card" type="button">
@@ -151,6 +158,78 @@
             <button id="nextPage" class="btn btn-ghost" type="button" disabled>下一页</button>
           </div>
         </footer>
+      </section>
+
+      <section id="pointsView" class="points-view hidden" aria-label="培育商品积分">
+        <section id="pointsSummary" class="summary-cards points-summary" aria-label="商品积分概览"></section>
+
+        <section class="toolbar points-toolbar">
+          <label class="search-box" for="pointsSearch">
+            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+              <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+              <path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+            </svg>
+            <input id="pointsSearch" type="search" placeholder="搜索商品名称、条码或生产厂商" autocomplete="off">
+          </label>
+          <div id="pointsFilterGroup" class="filter-group"></div>
+          <label class="points-check" for="pointsInversionFilter">
+            <input id="pointsInversionFilter" type="checkbox">
+            仅看倒挂
+          </label>
+          <button id="pointsResetFilters" class="btn btn-ghost" type="button">重置</button>
+          <span class="points-spacer"></span>
+          <button id="pointsSave" class="btn btn-primary" type="button" disabled>保存本期积分</button>
+        </section>
+
+        <section id="pointsBatchBar" class="points-batch-bar hidden" aria-label="批量操作">
+          <span id="pointsSelectionInfo">已选 0 项</span>
+          <button id="pointsBatchEnable" class="btn btn-ghost btn-small" type="button">批量启用</button>
+          <button id="pointsBatchDisable" class="btn btn-ghost btn-small" type="button">批量停用</button>
+          <button id="pointsBatchManual" class="btn btn-ghost btn-small" type="button">批量人工赋分</button>
+          <button id="pointsBatchClass" class="btn btn-ghost btn-small" type="button">批量价类赋分</button>
+          <button id="pointsBatchClear" class="btn btn-ghost btn-small" type="button">取消选择</button>
+        </section>
+
+        <section id="pointsNotice" class="points-notice hidden" aria-live="polite"></section>
+
+        <section class="table-panel points-panel" aria-label="培育商品积分表格">
+          <div class="table-scroll">
+            <table id="pointsTable" class="points-table">
+              <thead>
+                <tr id="pointsHeadRow"></tr>
+              </thead>
+              <tbody id="pointsBody"></tbody>
+            </table>
+          </div>
+
+          <div id="pointsEmpty" class="empty-state hidden">
+            <div class="empty-icon">
+              <svg viewBox="0 0 48 48" width="46" height="46" aria-hidden="true">
+                <rect x="8" y="10" width="32" height="28" rx="4" fill="none" stroke="currentColor" stroke-width="2"/>
+                <path d="M8 18h32M16 26h8M16 32h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+              </svg>
+            </div>
+            <h2 id="pointsEmptyTitle">暂无商品积分</h2>
+            <p id="pointsEmptyText">请先在采集价格模块上传价格数据</p>
+          </div>
+
+          <footer class="table-footer">
+            <span id="pointsPageInfo">—</span>
+            <div class="pager">
+              <button id="pointsPrevPage" class="btn btn-ghost" type="button" disabled>上一页</button>
+              <button id="pointsNextPage" class="btn btn-ghost" type="button" disabled>下一页</button>
+            </div>
+          </footer>
+        </section>
+
+        <section class="points-history">
+          <div class="points-history-head">
+            <h3>小版本</h3>
+            <span id="pointsHistoryCount" class="count-pill">0</span>
+            <button id="pointsBackToDraft" class="btn btn-ghost btn-small hidden" type="button">返回本期编辑</button>
+          </div>
+          <div id="pointsHistoryList" class="points-history-list"></div>
+        </section>
       </section>
 
       <section id="settingsView" class="settings-view hidden" aria-label="系统设置">
