@@ -1270,6 +1270,28 @@
     currentSmallVersion: null,
     dirty: false,
     saving: false,
+    tab: "nurture",
+  };
+
+  const incentiveState = {
+    detail: null,
+    periods: [],
+    period: null,
+    entries: [],
+    filtered: [],
+    page: 1,
+    pageSize: PAGE_SIZE,
+    filters: {
+      search: "",
+      manufacturer: "",
+      price_class: "",
+      price_subclass: "",
+      positiveOnly: false,
+    },
+    selection: new Set(),
+    readOnly: true,
+    dirty: false,
+    saving: false,
   };
 
   let viewSeq = 0;
@@ -1371,6 +1393,38 @@
     pointsHistoryList: $("pointsHistoryList"),
     pointsHistoryCount: $("pointsHistoryCount"),
     pointsBackToDraft: $("pointsBackToDraft"),
+    pointsTabs: $("pointsTabs"),
+    pointsTabNurture: $("pointsTabNurture"),
+    pointsTabIncentive: $("pointsTabIncentive"),
+    nurturePointsPane: $("nurturePointsPane"),
+    incentivePointsPane: $("incentivePointsPane"),
+    incentiveSummary: $("incentiveSummary"),
+    incentiveSearch: $("incentiveSearch"),
+    incentiveFilterGroup: $("incentiveFilterGroup"),
+    incentivePositiveFilter: $("incentivePositiveFilter"),
+    incentiveResetFilters: $("incentiveResetFilters"),
+    incentiveRetry: $("incentiveRetry"),
+    incentiveSave: $("incentiveSave"),
+    incentiveBatchBar: $("incentiveBatchBar"),
+    incentiveSelectionInfo: $("incentiveSelectionInfo"),
+    incentiveBatchEnable: $("incentiveBatchEnable"),
+    incentiveBatchDisable: $("incentiveBatchDisable"),
+    incentiveBatchManual: $("incentiveBatchManual"),
+    incentiveBatchLock: $("incentiveBatchLock"),
+    incentiveBatchClear: $("incentiveBatchClear"),
+    incentiveNotice: $("incentiveNotice"),
+    incentiveTable: $("incentiveTable"),
+    incentiveHeadRow: $("incentiveHeadRow"),
+    incentiveBody: $("incentiveBody"),
+    incentiveEmpty: $("incentiveEmpty"),
+    incentiveEmptyTitle: $("incentiveEmptyTitle"),
+    incentiveEmptyText: $("incentiveEmptyText"),
+    incentivePageInfo: $("incentivePageInfo"),
+    incentivePrevPage: $("incentivePrevPage"),
+    incentiveNextPage: $("incentiveNextPage"),
+    incentiveHistoryList: $("incentiveHistoryList"),
+    incentiveHistoryCount: $("incentiveHistoryCount"),
+    incentiveBackToCurrent: $("incentiveBackToCurrent"),
   };
 
   const TRASH_ICON = `
@@ -3175,7 +3229,12 @@
     els.versionSection.classList.remove("hidden");
     els.settingsButton.classList.remove("active");
 
-    if (isPoints && pointsState.detail) {
+    if (isPoints && pointsState.tab === "incentive" && incentiveState.detail) {
+      updateIncentiveHeader();
+      updateIncentiveSummary();
+      updateIncentiveControls();
+      renderIncentiveNotice();
+    } else if (isPoints && pointsState.detail) {
       updatePointsHeader();
       updatePointsSummary();
       updatePointsControls();
@@ -3318,11 +3377,64 @@
   let pointsSearchTimer = null;
 
   function pointsHasUnsavedChanges() {
+    if (state.module !== "points") {
+      return false;
+    }
+    return (
+      (pointsState.dirty && !pointsState.readOnly) ||
+      (incentiveState.dirty && !incentiveState.readOnly)
+    );
+  }
+
+  function incentiveHasUnsavedChanges() {
     return (
       state.module === "points" &&
-      pointsState.dirty &&
-      !pointsState.readOnly
+      incentiveState.dirty &&
+      !incentiveState.readOnly
     );
+  }
+
+  function renderPointsTabs() {
+    const isIncentive = pointsState.tab === "incentive";
+    els.pointsTabNurture.classList.toggle("active", !isIncentive);
+    els.pointsTabIncentive.classList.toggle("active", isIncentive);
+    els.pointsTabNurture.setAttribute(
+      "aria-selected",
+      isIncentive ? "false" : "true"
+    );
+    els.pointsTabIncentive.setAttribute(
+      "aria-selected",
+      isIncentive ? "true" : "false"
+    );
+    els.nurturePointsPane.classList.toggle("hidden", isIncentive);
+    els.incentivePointsPane.classList.toggle("hidden", !isIncentive);
+  }
+
+  async function switchPointsTab(tab, options = {}) {
+    if (tab === pointsState.tab) {
+      return;
+    }
+    if (
+      !options.force &&
+      guardPointsDirty(() => switchPointsTab(tab, { force: true }))
+    ) {
+      return;
+    }
+    if (pointsState.tab === "nurture") {
+      pointsState.dirty = false;
+    } else {
+      incentiveState.dirty = false;
+    }
+    pointsState.tab = tab;
+    renderPointsTabs();
+    if (!pointsState.activeVersionId) {
+      return;
+    }
+    if (tab === "incentive") {
+      await loadIncentiveVersionData(pointsState.activeVersionId);
+    } else {
+      await loadNurtureVersionData(pointsState.activeVersionId);
+    }
   }
 
   function guardPointsDirty(action) {
@@ -3367,6 +3479,7 @@
     pointsState.currentSmallVersion = null;
     pointsState.dirty = false;
     pointsState.page = 1;
+    pointsState.tab = "nurture";
     pointsState.filters = {
       search: "",
       manufacturer: "",
@@ -3374,8 +3487,25 @@
       price_subclass: "",
       inversion: false,
     };
+    incentiveState.detail = null;
+    incentiveState.periods = [];
+    incentiveState.period = null;
+    incentiveState.entries = [];
+    incentiveState.filtered = [];
+    incentiveState.selection.clear();
+    incentiveState.readOnly = true;
+    incentiveState.dirty = false;
+    incentiveState.page = 1;
+    incentiveState.filters = {
+      search: "",
+      manufacturer: "",
+      price_class: "",
+      price_subclass: "",
+      positiveOnly: false,
+    };
 
     updateModuleUI();
+    renderPointsTabs();
     clearPointsView();
     await loadPointsVersions();
   }
@@ -3405,6 +3535,41 @@
       "暂无商品积分",
       "请先在采集价格模块上传价格数据"
     );
+
+    els.incentiveSummary.replaceChildren();
+    els.incentiveHeadRow.replaceChildren();
+    els.incentiveBody.replaceChildren();
+    els.incentiveFilterGroup.replaceChildren();
+    els.incentiveSearch.value = "";
+    els.incentivePositiveFilter.checked = false;
+    els.incentiveHistoryList.replaceChildren();
+    els.incentiveHistoryCount.textContent = "0";
+    els.incentivePageInfo.textContent = "—";
+    els.incentivePrevPage.disabled = true;
+    els.incentiveNextPage.disabled = true;
+    els.incentiveSave.disabled = true;
+    els.incentiveBatchBar.classList.add("hidden");
+    els.incentiveNotice.classList.add("hidden");
+    els.incentiveNotice.textContent = "";
+    els.incentiveBackToCurrent.classList.add("hidden");
+    els.incentiveRetry.classList.add("hidden");
+    setIncentiveEmpty(
+      true,
+      "暂无激励期",
+      "激励期只会在新的培育小版本保存后生成"
+    );
+  }
+
+  function setIncentiveEmpty(show, title = "", text = "") {
+    els.incentiveEmpty.classList.toggle("hidden", !show);
+    const panel = els.incentiveTable.closest(".points-panel");
+    if (panel) {
+      panel.classList.toggle("is-empty", show);
+    }
+    if (show) {
+      els.incentiveEmptyTitle.textContent = title;
+      els.incentiveEmptyText.textContent = text;
+    }
   }
 
   function setPointsEmpty(show, title = "", text = "") {
@@ -3548,16 +3713,30 @@
     state.activeVersionId = versionId;
     pointsState.page = 1;
     pointsState.selection.clear();
+    incentiveState.page = 1;
+    incentiveState.selection.clear();
     renderPointsVersions();
-    setLoading(true);
 
+    if (pointsState.tab === "incentive") {
+      await loadIncentiveVersionData(versionId);
+      return;
+    }
+    await loadNurtureVersionData(versionId);
+  }
+
+  async function loadNurtureVersionData(versionId) {
+    if (!versionId) {
+      return;
+    }
+    setLoading(true);
     try {
       const detail = await api(
         `/api/product-points/versions/${versionId}`
       );
       if (
         state.module !== "points" ||
-        pointsState.activeVersionId !== versionId
+        pointsState.activeVersionId !== versionId ||
+        pointsState.tab !== "nurture"
       ) {
         return;
       }
@@ -4162,7 +4341,10 @@
       "hidden",
       !(readOnly && pointsState.detail?.is_latest)
     );
-    els.exportBtn.disabled = !pointsState.detail;
+    els.exportBtn.disabled =
+      pointsState.tab === "incentive"
+        ? !incentiveState.period
+        : !pointsState.detail;
   }
 
   function renderPointsHistory() {
@@ -4355,6 +4537,13 @@
         "success",
         4200
       );
+      if (data.incentive_error) {
+        toast(
+          `培育积分已保存，但激励期生成失败：${data.incentive_error}`,
+          "error",
+          8000
+        );
+      }
     } catch (error) {
       toast(error.message, "error", 6000);
       if (error.message.includes("刷新")) {
@@ -4376,7 +4565,7 @@
         `将删除 ${version.version_key} 商品积分大版本，` +
         `包含 ${version.item_count} 个品规、` +
         `${version.small_version_count} 个小版本及全部手工积分。` +
-        "删除后无法恢复。",
+        "对应的激励商品积分版本也会一并删除，删除后无法恢复。",
       confirmLabel: "确认删除",
       danger: true,
       action: () => deletePointsVersion(version),
@@ -4413,6 +4602,870 @@
       url += `?small_version_id=${pointsState.currentSmallVersion.id}`;
     }
     return url;
+  }
+
+  // ---------- incentive points ----------
+
+  let incentiveSearchTimer = null;
+
+  async function loadIncentiveVersionData(versionId) {
+    if (!versionId) {
+      return;
+    }
+    setLoading(true);
+    try {
+      const data = await api(
+        `/api/product-points/versions/${versionId}/incentive`
+      );
+      if (
+        state.module !== "points" ||
+        pointsState.activeVersionId !== versionId ||
+        pointsState.tab !== "incentive"
+      ) {
+        return;
+      }
+      applyIncentiveDetail(data);
+    } catch (error) {
+      toast(error.message, "error", 6000);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function applyIncentiveDetail(data) {
+    incentiveState.detail = data;
+    incentiveState.periods = data.periods || [];
+    incentiveState.period = data.current_period || null;
+    incentiveState.entries = data.entries || [];
+    incentiveState.readOnly = !data.editable;
+    incentiveState.dirty = false;
+    incentiveState.selection.clear();
+    incentiveState.page = 1;
+
+    updateIncentiveHeader();
+
+    if (!incentiveState.period) {
+      incentiveState.filtered = [];
+      incentiveState.filters = {
+        search: "",
+        manufacturer: "",
+        price_class: "",
+        price_subclass: "",
+        positiveOnly: false,
+      };
+      els.incentiveSummary.replaceChildren();
+      els.incentiveHeadRow.replaceChildren();
+      els.incentiveBody.replaceChildren();
+      els.incentiveFilterGroup.replaceChildren();
+      els.incentiveSearch.value = "";
+      els.incentivePositiveFilter.checked = false;
+      setIncentiveEmpty(
+        true,
+        "暂无激励期",
+        data.message ||
+          "激励期只会在新的培育小版本保存后生成"
+      );
+      renderIncentiveHistory();
+      updateIncentiveControls();
+      renderIncentiveNotice();
+      return;
+    }
+
+    renderIncentiveFilters();
+    computeIncentiveFiltered();
+    renderIncentiveTable();
+    renderIncentiveHistory();
+    updateIncentiveSummary();
+    updateIncentiveControls();
+    renderIncentiveNotice();
+  }
+
+  function updateIncentiveHeader() {
+    const data = incentiveState.detail;
+    if (!data) {
+      return;
+    }
+    const nurture = data.nurture_version;
+    const period = incentiveState.period;
+    const periodText = period
+      ? `对应培育期 ${period.version_date} · 第 ${period.revision} 次保存`
+      : data.message || "暂无激励期";
+    const readOnlyText = incentiveState.readOnly ? " · 历史只读" : "";
+    els.versionTitle.textContent =
+      `激励商品积分 ${nurture.version_key}`;
+    els.versionMeta.textContent =
+      `价格版本 ${nurture.price_version_key} · ` +
+      `${nurture.source_filename || "—"} · ${periodText}${readOnlyText}`;
+    els.exportBtn.disabled = !period;
+  }
+
+  function renderIncentiveNotice() {
+    const data = incentiveState.detail;
+    if (!data) {
+      els.incentiveNotice.classList.add("hidden");
+      return;
+    }
+    const messages = [];
+    if (data.message) {
+      messages.push(data.message);
+    }
+    if (incentiveState.readOnly && incentiveState.period) {
+      messages.push("当前为历史激励期，只读。");
+    }
+    if (data.can_retry) {
+      messages.push("最新培育期尚未生成激励期，可点击“重试生成本期”。");
+    }
+    if (!messages.length) {
+      els.incentiveNotice.classList.add("hidden");
+      els.incentiveNotice.textContent = "";
+      return;
+    }
+    els.incentiveNotice.textContent = messages.join(" ");
+    els.incentiveNotice.classList.remove("hidden");
+  }
+
+  function renderIncentiveFilters() {
+    els.incentiveFilterGroup.replaceChildren();
+    const entries = incentiveState.entries || [];
+    const manufacturers = Array.from(
+      new Set(entries.map((entry) => entry.manufacturer).filter(Boolean))
+    ).sort((left, right) => left.localeCompare(right, "zh-CN"));
+    const classes = Array.from(
+      new Set(entries.map((entry) => entry.price_class).filter(Boolean))
+    ).sort((left, right) => left.localeCompare(right, "zh-CN"));
+    const subclasses = Array.from(
+      new Set(
+        entries.map((entry) => entry.price_subclass).filter(Boolean)
+      )
+    ).sort((left, right) => left.localeCompare(right, "zh-CN"));
+
+    els.incentiveSearch.value = incentiveState.filters.search;
+    els.incentivePositiveFilter.checked =
+      incentiveState.filters.positiveOnly;
+
+    const addSelect = (key, allLabel, options) => {
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", allLabel);
+      const all = document.createElement("option");
+      all.value = "";
+      all.textContent = allLabel;
+      select.append(all);
+      for (const option of options) {
+        const element = document.createElement("option");
+        element.value = option;
+        element.textContent = option;
+        select.append(element);
+      }
+      select.value = incentiveState.filters[key] || "";
+      if (select.value !== (incentiveState.filters[key] || "")) {
+        incentiveState.filters[key] = "";
+        select.value = "";
+      }
+      select.addEventListener("change", () => {
+        incentiveState.filters[key] = select.value;
+        incentiveFiltersChanged();
+      });
+      els.incentiveFilterGroup.append(select);
+    };
+
+    addSelect("manufacturer", "全部生产厂商", manufacturers);
+    addSelect("price_class", "全部价类", classes);
+    addSelect("price_subclass", "全部价类细分", subclasses);
+  }
+
+  function incentiveFiltersChanged() {
+    incentiveState.selection.clear();
+    incentiveState.page = 1;
+    computeIncentiveFiltered();
+    renderIncentiveTable();
+    updateIncentiveSummary();
+    updateIncentiveControls();
+  }
+
+  function computeIncentiveFiltered() {
+    const filters = incentiveState.filters;
+    const keyword = String(filters.search || "").trim().toLowerCase();
+    incentiveState.filtered = (incentiveState.entries || []).filter(
+      (entry) => {
+        if (keyword) {
+          const text = [
+            entry.name,
+            entry.barcode,
+            entry.manufacturer,
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!text.includes(keyword)) {
+            return false;
+          }
+        }
+        if (
+          filters.manufacturer &&
+          entry.manufacturer !== filters.manufacturer
+        ) {
+          return false;
+        }
+        if (
+          filters.price_class &&
+          entry.price_class !== filters.price_class
+        ) {
+          return false;
+        }
+        if (
+          filters.price_subclass &&
+          entry.price_subclass !== filters.price_subclass
+        ) {
+          return false;
+        }
+        if (
+          filters.positiveOnly &&
+          Number(entry.spread_points || 0) <= 0
+        ) {
+          return false;
+        }
+        return true;
+      }
+    );
+  }
+
+  function renderIncentiveTable() {
+    els.incentiveHeadRow.replaceChildren();
+
+    const headCheck = document.createElement("th");
+    headCheck.className = "points-check";
+    const headCheckbox = document.createElement("input");
+    headCheckbox.type = "checkbox";
+    headCheckbox.disabled = incentiveState.readOnly;
+    const allSelected =
+      incentiveState.filtered.length > 0 &&
+      incentiveState.filtered.every((entry) =>
+        incentiveState.selection.has(entry.item_id)
+      );
+    const someSelected = incentiveState.filtered.some((entry) =>
+      incentiveState.selection.has(entry.item_id)
+    );
+    headCheckbox.checked = allSelected;
+    headCheckbox.indeterminate = !allSelected && someSelected;
+    headCheckbox.addEventListener("change", () => {
+      if (headCheckbox.checked) {
+        for (const entry of incentiveState.filtered) {
+          incentiveState.selection.add(entry.item_id);
+        }
+      } else {
+        for (const entry of incentiveState.filtered) {
+          incentiveState.selection.delete(entry.item_id);
+        }
+      }
+      renderIncentiveTable();
+      updateIncentiveControls();
+    });
+    headCheck.append(headCheckbox);
+    els.incentiveHeadRow.append(headCheck);
+
+    const columns = [
+      ["序号", "points-num"],
+      ["商品名称", ""],
+      ["生产厂商", ""],
+      ["价类", ""],
+      ["价类细分", ""],
+      ["批发价", "points-num"],
+      ["顺价积分", "points-num"],
+      ["测算积分", "points-num"],
+      ["上期积分", "points-num"],
+      ["本期积分", "points-num"],
+      ["是否启用", "points-flag"],
+      ["是否人工赋分", "points-flag"],
+    ];
+    for (const [label, className] of columns) {
+      const th = document.createElement("th");
+      th.textContent = label;
+      if (className) {
+        th.className = className;
+      }
+      els.incentiveHeadRow.append(th);
+    }
+
+    els.incentiveBody.replaceChildren();
+    const total = incentiveState.filtered.length;
+    const totalPages = Math.max(
+      1,
+      Math.ceil(total / incentiveState.pageSize)
+    );
+    if (incentiveState.page > totalPages) {
+      incentiveState.page = totalPages;
+    }
+    const start = (incentiveState.page - 1) * incentiveState.pageSize;
+    const items = incentiveState.filtered.slice(
+      start,
+      start + incentiveState.pageSize
+    );
+
+    if (!items.length) {
+      setIncentiveEmpty(
+        true,
+        incentiveState.entries.length
+          ? "没有匹配的商品"
+          : "暂无可激励商品",
+        incentiveState.entries.length
+          ? "请调整搜索关键词或筛选条件后重试"
+          : "当前价格版本没有溢价商品"
+      );
+      renderIncentivePagination();
+      return;
+    }
+
+    setIncentiveEmpty(false);
+    const fragment = document.createDocumentFragment();
+    for (const entry of items) {
+      fragment.append(renderIncentiveRow(entry));
+    }
+    els.incentiveBody.append(fragment);
+    renderIncentivePagination();
+  }
+
+  function renderIncentiveRow(entry) {
+    const tr = document.createElement("tr");
+    tr.classList.toggle("is-disabled", !entry.is_enabled);
+
+    const checkCell = document.createElement("td");
+    checkCell.className = "points-check";
+    const checkbox = document.createElement("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = incentiveState.selection.has(entry.item_id);
+    checkbox.disabled = incentiveState.readOnly;
+    checkbox.setAttribute(
+      "aria-label",
+      `选择 ${entry.name || "商品"}`
+    );
+    checkbox.addEventListener("change", () => {
+      if (checkbox.checked) {
+        incentiveState.selection.add(entry.item_id);
+      } else {
+        incentiveState.selection.delete(entry.item_id);
+      }
+      renderIncentiveTable();
+      updateIncentiveControls();
+    });
+    checkCell.append(checkbox);
+    tr.append(checkCell);
+
+    const addTextCell = (value, className = "") => {
+      const td = document.createElement("td");
+      if (className) {
+        td.className = className;
+      }
+      td.textContent = value;
+      tr.append(td);
+      return td;
+    };
+
+    addTextCell(String(entry.seq), "points-num");
+    addTextCell(entry.name || "—", "points-name");
+    addTextCell(entry.manufacturer || "—");
+    const classCell = document.createElement("td");
+    const classChip = document.createElement("span");
+    classChip.className = "class-chip";
+    classChip.textContent = entry.price_class || "—";
+    classCell.append(classChip);
+    tr.append(classCell);
+    addTextCell(entry.price_subclass || "—");
+
+    const priceCell = document.createElement("td");
+    priceCell.className = "points-num";
+    const priceText = document.createElement("span");
+    priceText.textContent = formatPrice(entry.wholesale_price);
+    if (entry.price_review_status === "待审核") {
+      priceText.className = "points-price-missing";
+      priceText.title = "该价格记录在价格模块中为待审核";
+    }
+    priceCell.append(priceText);
+    tr.append(priceCell);
+
+    addTextCell(formatPoints(entry.spread_points), "points-num");
+    addTextCell(formatPoints(entry.estimated_points), "points-num");
+    addTextCell(formatPoints(entry.previous_points), "points-num");
+
+    const currentCell = document.createElement("td");
+    currentCell.className = "points-num";
+    if (incentiveState.readOnly || !entry.is_manual) {
+      const span = document.createElement("span");
+      span.className = entry.is_manual
+        ? "points-readonly-value"
+        : "points-locked-value";
+      span.textContent = formatPoints(entry.current_points);
+      if (!entry.is_manual && !incentiveState.readOnly) {
+        span.title = "未开启人工赋分，本期自动取测算积分";
+      }
+      currentCell.append(span);
+    } else {
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = "0";
+      input.step = "1";
+      input.value = String(entry.current_points ?? 0);
+      input.dataset.itemId = String(entry.item_id);
+      input.setAttribute(
+        "aria-label",
+        `${entry.name || "商品"}本期积分`
+      );
+      input.addEventListener("input", () => {
+        const raw = input.value.trim();
+        if (raw === "") {
+          markPointsInvalid(input, true);
+          return;
+        }
+        const value = Number(raw);
+        if (!Number.isInteger(value) || value < 0) {
+          markPointsInvalid(input, true);
+          return;
+        }
+        markPointsInvalid(input, false);
+        entry.current_points = value;
+        incentiveState.dirty = true;
+        updateIncentiveSummary();
+        updateIncentiveControls();
+      });
+      input.addEventListener("blur", () => {
+        if (input.value.trim() === "") {
+          input.value = "0";
+          entry.current_points = 0;
+          markPointsInvalid(input, false);
+          incentiveState.dirty = true;
+          updateIncentiveSummary();
+          updateIncentiveControls();
+        }
+      });
+      currentCell.append(input);
+    }
+    tr.append(currentCell);
+
+    const enabledCell = document.createElement("td");
+    enabledCell.className = "points-flag";
+    const enabled = document.createElement("input");
+    enabled.type = "checkbox";
+    enabled.checked = Boolean(entry.is_enabled);
+    enabled.disabled = incentiveState.readOnly;
+    enabled.setAttribute(
+      "aria-label",
+      `${entry.name || "商品"}是否启用`
+    );
+    enabled.addEventListener("change", () => {
+      entry.is_enabled = enabled.checked;
+      tr.classList.toggle("is-disabled", !entry.is_enabled);
+      incentiveState.dirty = true;
+      updateIncentiveSummary();
+      updateIncentiveControls();
+    });
+    enabledCell.append(enabled);
+    tr.append(enabledCell);
+
+    const manualCell = document.createElement("td");
+    manualCell.className = "points-flag";
+    const manual = document.createElement("input");
+    manual.type = "checkbox";
+    manual.checked = Boolean(entry.is_manual);
+    manual.disabled = incentiveState.readOnly;
+    manual.setAttribute(
+      "aria-label",
+      `${entry.name || "商品"}是否人工赋分`
+    );
+    manual.addEventListener("change", () => {
+      entry.is_manual = manual.checked;
+      entry.current_points = entry.estimated_points;
+      incentiveState.dirty = true;
+      renderIncentiveTable();
+      updateIncentiveSummary();
+      updateIncentiveControls();
+    });
+    manualCell.append(manual);
+    tr.append(manualCell);
+
+    return tr;
+  }
+
+  function syncIncentiveInputs() {
+    const byId = new Map(
+      incentiveState.entries.map((entry) => [
+        String(entry.item_id),
+        entry,
+      ])
+    );
+    const inputs = els.incentiveBody.querySelectorAll(
+      "input[data-item-id]"
+    );
+    for (const input of inputs) {
+      const entry = byId.get(input.dataset.itemId);
+      if (!entry) {
+        continue;
+      }
+      const raw = input.value.trim();
+      if (raw === "") {
+        input.value = "0";
+        entry.current_points = 0;
+        markPointsInvalid(input, false);
+        continue;
+      }
+      const value = Number(raw);
+      if (!Number.isInteger(value) || value < 0) {
+        markPointsInvalid(input, true);
+        return false;
+      }
+      markPointsInvalid(input, false);
+      entry.current_points = value;
+    }
+    return true;
+  }
+
+  function renderIncentivePagination() {
+    const total = incentiveState.filtered.length;
+    const totalPages = Math.max(
+      1,
+      Math.ceil(total / incentiveState.pageSize)
+    );
+    els.incentivePageInfo.textContent = total
+      ? `共 ${total} 条 · 第 ${incentiveState.page} / ${totalPages} 页`
+      : "共 0 条";
+    els.incentivePrevPage.disabled =
+      incentiveState.page <= 1 || total === 0;
+    els.incentiveNextPage.disabled =
+      total === 0 || incentiveState.page >= totalPages;
+  }
+
+  function updateIncentiveSummary() {
+    const entries = incentiveState.entries || [];
+    const enabled = entries.filter((entry) => entry.is_enabled);
+    const cards = [
+      {
+        label: "溢价品规",
+        value: entries.length,
+        tone: "",
+        hint: "当前价格版本全部溢价商品",
+      },
+      {
+        label: "启用商品",
+        value: enabled.length,
+        tone: "blue",
+        hint: "计入积分合计",
+      },
+      {
+        label: "启用顺价积分",
+        value: formatPoints(
+          enabled.reduce(
+            (sum, entry) => sum + Number(entry.spread_points || 0),
+            0
+          )
+        ),
+        tone: "blue",
+        hint: "仅统计已启用商品",
+      },
+      {
+        label: "启用测算积分",
+        value: formatPoints(
+          enabled.reduce(
+            (sum, entry) =>
+              sum + Number(entry.estimated_points || 0),
+            0
+          )
+        ),
+        tone: "blue",
+        hint: "仅统计已启用商品",
+      },
+      {
+        label: "启用本期积分",
+        value: formatPoints(
+          enabled.reduce(
+            (sum, entry) => sum + Number(entry.current_points || 0),
+            0
+          )
+        ),
+        tone: "green",
+        hint: "仅统计已启用商品",
+      },
+      {
+        label: "激励期数",
+        value: (incentiveState.detail?.periods || []).length,
+        tone: "gray",
+        hint: "对应培育小版本",
+      },
+    ];
+
+    els.incentiveSummary.replaceChildren(
+      ...cards.map((card) => {
+        const element = document.createElement("div");
+        element.className = `summary-card ${card.tone || ""}`.trim();
+        const label = document.createElement("span");
+        label.className = "summary-label";
+        label.textContent = card.label;
+        const value = document.createElement("strong");
+        value.className = "summary-value";
+        value.textContent = String(card.value);
+        const hint = document.createElement("span");
+        hint.className = "summary-hint";
+        hint.textContent = card.hint;
+        element.append(label, value, hint);
+        return element;
+      })
+    );
+  }
+
+  function updateIncentiveControls() {
+    const readOnly = incentiveState.readOnly;
+    const canSave =
+      Boolean(incentiveState.period) &&
+      !readOnly &&
+      !incentiveState.saving &&
+      incentiveState.dirty;
+    els.incentiveSave.disabled = !canSave;
+    els.incentiveSave.classList.toggle("hidden", readOnly);
+    els.incentiveBatchBar.classList.toggle(
+      "hidden",
+      readOnly || incentiveState.selection.size === 0
+    );
+    els.incentiveSelectionInfo.textContent =
+      `已选 ${incentiveState.selection.size} 项`;
+    els.incentiveBatchEnable.disabled = readOnly;
+    els.incentiveBatchDisable.disabled = readOnly;
+    els.incentiveBatchManual.disabled = readOnly;
+    els.incentiveBatchLock.disabled = readOnly;
+    els.incentiveRetry.classList.toggle(
+      "hidden",
+      !incentiveState.detail?.can_retry || incentiveState.saving
+    );
+    els.incentiveBackToCurrent.classList.toggle(
+      "hidden",
+      !(
+        readOnly &&
+        incentiveState.period &&
+        incentiveState.detail?.editable &&
+        incentiveState.detail?.is_latest_big
+      )
+    );
+    els.exportBtn.disabled = !incentiveState.period;
+  }
+
+  function renderIncentiveHistory() {
+    const list = incentiveState.detail?.periods || [];
+    els.incentiveHistoryCount.textContent = String(list.length);
+    els.incentiveHistoryList.replaceChildren();
+
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "points-history-empty";
+      empty.textContent = "暂无激励期，保存新的培育小版本后生成。";
+      els.incentiveHistoryList.append(empty);
+      return;
+    }
+
+    for (const period of list) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "points-history-item";
+      if (
+        incentiveState.period &&
+        incentiveState.period.id === period.id
+      ) {
+        button.classList.add("active");
+      }
+
+      const date = document.createElement("span");
+      date.className = "points-history-date";
+      date.textContent =
+        `${period.version_date} · 第 ${period.revision} 次保存`;
+      const meta = document.createElement("span");
+      meta.className = "points-history-meta";
+      meta.textContent =
+        `启用 ${period.enabled_count} 个 · ` +
+        `测算 ${formatPoints(period.enabled_estimated_total)} · ` +
+        `本期 ${formatPoints(period.enabled_current_total)}`;
+      button.append(date, meta);
+      button.addEventListener("click", () => {
+        if (guardPointsDirty(() => viewIncentivePeriod(period.id))) {
+          return;
+        }
+        viewIncentivePeriod(period.id);
+      });
+      els.incentiveHistoryList.append(button);
+    }
+  }
+
+  async function viewIncentivePeriod(periodId) {
+    setLoading(true);
+    try {
+      const data = await api(
+        `/api/incentive-points/periods/${periodId}`
+      );
+      if (state.module !== "points" || pointsState.tab !== "incentive") {
+        return;
+      }
+      incentiveState.detail = {
+        ...(incentiveState.detail || {}),
+        periods: data.periods,
+        current_period: data.period,
+        entries: data.entries,
+        summary: data.summary,
+      };
+      incentiveState.periods = data.periods || [];
+      incentiveState.period = data.period;
+      incentiveState.entries = data.entries || [];
+      incentiveState.readOnly = true;
+      incentiveState.dirty = false;
+      incentiveState.selection.clear();
+      incentiveState.page = 1;
+      els.versionTitle.textContent =
+        `激励商品积分 ${data.incentive_version.version_key}`;
+      els.versionMeta.textContent =
+        `历史激励期 ${data.period.version_date} · ` +
+        `第 ${data.period.revision} 次保存 · 只读`;
+      els.exportBtn.disabled = false;
+      renderIncentiveFilters();
+      computeIncentiveFiltered();
+      renderIncentiveTable();
+      renderIncentiveHistory();
+      updateIncentiveSummary();
+      updateIncentiveControls();
+      renderIncentiveNotice();
+    } catch (error) {
+      toast(error.message, "error", 6000);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function applyIncentiveBatch(mutator, message) {
+    if (incentiveState.readOnly || !incentiveState.selection.size) {
+      return;
+    }
+    for (const entry of incentiveState.entries) {
+      if (incentiveState.selection.has(entry.item_id)) {
+        mutator(entry);
+      }
+    }
+    incentiveState.dirty = true;
+    renderIncentiveTable();
+    updateIncentiveSummary();
+    updateIncentiveControls();
+    toast(message, "success", 2600);
+  }
+
+  function askSaveIncentive() {
+    if (
+      incentiveState.readOnly ||
+      incentiveState.saving ||
+      !incentiveState.period
+    ) {
+      return;
+    }
+    if (!syncIncentiveInputs()) {
+      toast("本期积分必须为非负整数，请检查标注单元格", "error", 5000);
+      return;
+    }
+    const invalid = incentiveState.entries.some(
+      (entry) =>
+        !Number.isInteger(entry.current_points) ||
+        entry.current_points < 0
+    );
+    if (invalid) {
+      toast("存在无效的本期积分，请检查后再保存", "error", 5000);
+      return;
+    }
+    const enabled = incentiveState.entries.filter(
+      (entry) => entry.is_enabled
+    );
+    const period = incentiveState.period;
+    const text =
+      `大版本：${incentiveState.detail.nurture_version.version_key}；` +
+      `对应培育期：${period.version_date}；` +
+      `激励期：第 ${period.revision} 次保存；` +
+      `启用：${enabled.length} 个；` +
+      `启用本期积分合计：${formatPoints(
+        enabled.reduce(
+          (sum, entry) => sum + entry.current_points,
+          0
+        )
+      )}。保存后将覆盖本期并递增修订号。`;
+    openConfirm({
+      title: "保存激励商品积分",
+      text,
+      confirmLabel: "确认保存",
+      danger: false,
+      action: saveIncentive,
+    });
+  }
+
+  async function saveIncentive() {
+    const period = incentiveState.period;
+    if (!period || incentiveState.saving) {
+      return;
+    }
+    incentiveState.saving = true;
+    updateIncentiveControls();
+    setLoading(true);
+    try {
+      const data = await api(
+        `/api/incentive-points/periods/${period.id}/save`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            entries: incentiveState.entries.map((entry) => ({
+              item_id: entry.item_id,
+              is_enabled: Boolean(entry.is_enabled),
+              is_manual: Boolean(entry.is_manual),
+              current_points: Number(entry.current_points || 0),
+            })),
+            base_revision: period.revision,
+          }),
+        }
+      );
+      if (state.module !== "points") {
+        return;
+      }
+      applyIncentiveDetail(data);
+      toast(
+        `已保存 ${data.current_period.version_date} 激励期` +
+          `（第 ${data.current_period.revision} 次保存）`,
+        "success",
+        4200
+      );
+    } catch (error) {
+      toast(error.message, "error", 6000);
+      if (error.message.includes("刷新")) {
+        await loadIncentiveVersionData(pointsState.activeVersionId);
+      }
+    } finally {
+      incentiveState.saving = false;
+      setLoading(false);
+      updateIncentiveControls();
+    }
+  }
+
+  async function retryIncentive() {
+    if (!pointsState.activeVersionId) {
+      return;
+    }
+    setLoading(true);
+    try {
+      const data = await api(
+        `/api/product-points/versions/${pointsState.activeVersionId}/incentive/ensure`,
+        { method: "POST" }
+      );
+      if (state.module !== "points") {
+        return;
+      }
+      applyIncentiveDetail(data);
+      toast("激励期已生成", "success", 3600);
+    } catch (error) {
+      toast(error.message, "error", 6000);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function incentiveExportUrl() {
+    if (!incentiveState.period) {
+      return "";
+    }
+    return `/api/incentive-points/periods/${incentiveState.period.id}/export`;
   }
 
   // ---------- events ----------
@@ -4526,7 +5579,10 @@
 
     els.exportBtn.addEventListener("click", () => {
       if (state.module === "points") {
-        const url = pointsExportUrl();
+        const url =
+          pointsState.tab === "incentive"
+            ? incentiveExportUrl()
+            : pointsExportUrl();
         if (!url) {
           return;
         }
@@ -4669,6 +5725,100 @@
       selectPointsVersion(pointsState.activeVersionId, {
         force: true,
       });
+    });
+
+    els.pointsTabNurture.addEventListener("click", () => {
+      switchPointsTab("nurture");
+    });
+    els.pointsTabIncentive.addEventListener("click", () => {
+      switchPointsTab("incentive");
+    });
+
+    els.incentiveSearch.addEventListener("input", () => {
+      if (incentiveSearchTimer) {
+        clearTimeout(incentiveSearchTimer);
+      }
+      incentiveSearchTimer = setTimeout(() => {
+        incentiveState.filters.search =
+          els.incentiveSearch.value.trim();
+        incentiveFiltersChanged();
+      }, 260);
+    });
+
+    els.incentivePositiveFilter.addEventListener("change", () => {
+      incentiveState.filters.positiveOnly =
+        els.incentivePositiveFilter.checked;
+      incentiveFiltersChanged();
+    });
+
+    els.incentiveResetFilters.addEventListener("click", () => {
+      incentiveState.filters = {
+        search: "",
+        manufacturer: "",
+        price_class: "",
+        price_subclass: "",
+        positiveOnly: false,
+      };
+      incentiveState.selection.clear();
+      incentiveState.page = 1;
+      renderIncentiveFilters();
+      computeIncentiveFiltered();
+      renderIncentiveTable();
+      updateIncentiveSummary();
+      updateIncentiveControls();
+    });
+
+    els.incentivePrevPage.addEventListener("click", () => {
+      if (incentiveState.page > 1) {
+        incentiveState.page -= 1;
+        renderIncentiveTable();
+      }
+    });
+
+    els.incentiveNextPage.addEventListener("click", () => {
+      const totalPages = Math.max(
+        1,
+        Math.ceil(
+          incentiveState.filtered.length / incentiveState.pageSize
+        )
+      );
+      if (incentiveState.page < totalPages) {
+        incentiveState.page += 1;
+        renderIncentiveTable();
+      }
+    });
+
+    els.incentiveSave.addEventListener("click", askSaveIncentive);
+    els.incentiveRetry.addEventListener("click", retryIncentive);
+    els.incentiveBatchEnable.addEventListener("click", () => {
+      applyIncentiveBatch((entry) => {
+        entry.is_enabled = true;
+      }, "已批量启用所选激励商品");
+    });
+    els.incentiveBatchDisable.addEventListener("click", () => {
+      applyIncentiveBatch((entry) => {
+        entry.is_enabled = false;
+      }, "已批量停用所选激励商品");
+    });
+    els.incentiveBatchManual.addEventListener("click", () => {
+      applyIncentiveBatch((entry) => {
+        entry.is_manual = true;
+        entry.current_points = entry.estimated_points;
+      }, "已批量允许人工赋分");
+    });
+    els.incentiveBatchLock.addEventListener("click", () => {
+      applyIncentiveBatch((entry) => {
+        entry.is_manual = false;
+        entry.current_points = entry.estimated_points;
+      }, "已批量锁定为测算积分");
+    });
+    els.incentiveBatchClear.addEventListener("click", () => {
+      incentiveState.selection.clear();
+      renderIncentiveTable();
+      updateIncentiveControls();
+    });
+    els.incentiveBackToCurrent.addEventListener("click", () => {
+      loadIncentiveVersionData(pointsState.activeVersionId);
     });
 
     window.addEventListener("beforeunload", (event) => {
