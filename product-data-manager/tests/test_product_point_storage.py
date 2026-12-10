@@ -170,6 +170,44 @@ class ProductPointStorageTests(unittest.TestCase):
                 version["id"], payload, base_revision=1
             )
 
+    def test_save_to_custom_week_date_and_reload(self) -> None:
+        version = self.create_points(
+            "2026-11",
+            [make_row(1, "甲", "6900000000001", "超一类", 201.4, 170)],
+        )
+        detail = self.storage.get_version_detail(
+            version["id"], base_date="2026-12-06"
+        )
+        self.assertEqual(detail["mode"], "draft")
+        payload = self.entries_payload(
+            detail,
+            enabled={"甲"},
+            currents={"甲": 9},
+        )
+        saved = self.storage.save_version(
+            version["id"], payload, version_date="2026-12-06"
+        )
+        self.assertEqual(saved["mode"], "saved")
+        self.assertEqual(
+            saved["current_small_version"]["version_date"], "2026-12-06"
+        )
+        self.assertEqual(saved["entries"][0]["current_points"], 9)
+
+        reloaded = self.storage.get_version_detail(
+            version["id"], base_date="2026-12-06"
+        )
+        self.assertEqual(reloaded["mode"], "saved")
+        self.assertEqual(reloaded["current_small_version"]["revision"], 1)
+        self.assertEqual(reloaded["entries"][0]["current_points"], 9)
+
+        draft_other_week = self.storage.get_version_detail(
+            version["id"], base_date="2026-12-13"
+        )
+        self.assertEqual(draft_other_week["mode"], "draft")
+        self.assertEqual(
+            draft_other_week["entries"][0]["previous_points"], 9
+        )
+
     def test_cross_version_inheritance_and_backtracking(self) -> None:
         self.create_points(
             "2026-10",

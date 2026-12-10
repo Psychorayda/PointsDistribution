@@ -1271,6 +1271,8 @@
     dirty: false,
     saving: false,
     tab: "nurture",
+    cycleId: null,
+    weekCycles: [],
   };
 
   const incentiveState = {
@@ -1300,6 +1302,89 @@
   let uploading = false;
   let pendingUploadFile = null;
   let pendingPriceFile = null;
+  let centerSeq = 0;
+
+  const centerState = {
+    overview: null,
+    tree: null,
+    monthId: null,
+    weekId: null,
+    weekCycles: [],
+    loading: false,
+  };
+
+  const wizardState = {
+    dataset: null,
+    file: null,
+    cycleId: null,
+    check: null,
+  };
+
+  const CENTER_DATASETS = {
+    product: {
+      label: "商品信息",
+      level: "month",
+      module: "product",
+      uploadable: true,
+    },
+    archive: {
+      label: "客户档案",
+      level: "month",
+      module: "archive",
+      uploadable: true,
+    },
+    price: {
+      label: "采集价格",
+      level: "month",
+      module: "price",
+      uploadable: true,
+    },
+    product_point: {
+      label: "商品积分",
+      level: "month",
+      module: "points",
+      uploadable: false,
+      autoNote: "上传采集价格后自动生成",
+    },
+    inventory: {
+      label: "商品库存",
+      level: "week",
+      module: "inventory",
+      uploadable: true,
+      deps: [{ label: "商品信息", gate: "hard" }],
+    },
+    customer: {
+      label: "客户积分",
+      level: "week",
+      module: "customer",
+      uploadable: true,
+      deps: [
+        { label: "客户档案", gate: "hard" },
+        { label: "积分区间", gate: "soft" },
+      ],
+    },
+    product_point_small: {
+      label: "商品积分小版本",
+      level: "week",
+      module: "points",
+      uploadable: false,
+      autoNote: "在商品积分页面保存本期后生成",
+    },
+  };
+
+  const CENTER_UPLOAD = {
+    product: { url: "/api/upload", accept: ".xlsx" },
+    archive: { url: "/api/archive/upload", accept: ".xlsx" },
+    price: { url: "/api/price/upload", accept: ".xls,.xlsx" },
+    inventory: { url: "/api/inventory/upload", accept: ".xlsx" },
+    customer: { url: "/api/customer/upload", accept: ".xlsx" },
+  };
+
+  const CENTER_STATUS = {
+    ready: { label: "已就绪", className: "is-ready" },
+    anomaly: { label: "有异常", className: "is-anomaly" },
+    missing: { label: "未上传", className: "is-missing" },
+  };
 
   const $ = (id) => document.getElementById(id);
   const els = {
@@ -1372,6 +1457,7 @@
     pointsFilterGroup: $("pointsFilterGroup"),
     pointsInversionFilter: $("pointsInversionFilter"),
     pointsResetFilters: $("pointsResetFilters"),
+    pointsCycleSelect: $("pointsCycleSelect"),
     pointsSave: $("pointsSave"),
     pointsBatchBar: $("pointsBatchBar"),
     pointsSelectionInfo: $("pointsSelectionInfo"),
@@ -1425,6 +1511,47 @@
     incentiveHistoryList: $("incentiveHistoryList"),
     incentiveHistoryCount: $("incentiveHistoryCount"),
     incentiveBackToCurrent: $("incentiveBackToCurrent"),
+    centerView: $("centerView"),
+    centerNewMonth: $("centerNewMonth"),
+    centerNewWeek: $("centerNewWeek"),
+    centerMonthSelect: $("centerMonthSelect"),
+    centerWeekSelect: $("centerWeekSelect"),
+    centerCompletion: $("centerCompletion"),
+    centerDeleteWeek: $("centerDeleteWeek"),
+    centerNext: $("centerNext"),
+    centerPipeline: $("centerPipeline"),
+    centerTimeline: $("centerTimeline"),
+    centerTree: $("centerTree"),
+    cycleOverlay: $("cycleOverlay"),
+    cycleTitle: $("cycleTitle"),
+    cycleText: $("cycleText"),
+    cycleLevel: $("cycleLevel"),
+    cycleMonthField: $("cycleMonthField"),
+    cycleMonth: $("cycleMonth"),
+    cycleParentField: $("cycleParentField"),
+    cycleParent: $("cycleParent"),
+    cycleStartField: $("cycleStartField"),
+    cycleEndField: $("cycleEndField"),
+    cycleStart: $("cycleStart"),
+    cycleEnd: $("cycleEnd"),
+    cycleLabel: $("cycleLabel"),
+    cycleError: $("cycleError"),
+    cycleCancel: $("cycleCancel"),
+    cycleConfirm: $("cycleConfirm"),
+    wizardOverlay: $("wizardOverlay"),
+    wizardTitle: $("wizardTitle"),
+    wizardSubtitle: $("wizardSubtitle"),
+    wizardMonth: $("wizardMonth"),
+    wizardWeekField: $("wizardWeekField"),
+    wizardWeek: $("wizardWeek"),
+    wizardDeps: $("wizardDeps"),
+    wizardExtra: $("wizardExtra"),
+    wizardFile: $("wizardFile"),
+    wizardFileName: $("wizardFileName"),
+    wizardFileHint: $("wizardFileHint"),
+    wizardError: $("wizardError"),
+    wizardCancel: $("wizardCancel"),
+    wizardConfirm: $("wizardConfirm"),
   };
 
   const TRASH_ICON = `
@@ -1441,17 +1568,21 @@
     const response = await fetch(path, options);
     if (!response.ok) {
       let message = `请求失败（${response.status}）`;
+      let detail = null;
       try {
         const data = await response.json();
+        detail = data.detail;
         if (typeof data.detail === "string") {
           message = data.detail;
-        } else if (data.detail) {
-          message = JSON.stringify(data.detail);
+        } else if (data.detail && typeof data.detail === "object") {
+          message = data.detail.message || JSON.stringify(data.detail);
         }
       } catch {
         /* 保留默认错误信息 */
       }
-      throw new Error(message);
+      const error = new Error(message);
+      error.detail = detail;
+      throw error;
     }
     if (response.status === 204) {
       return null;
@@ -1559,6 +1690,9 @@
     if (show) {
       els.uploadTitle.textContent = "正在解析文件…";
       els.uploadHint.textContent = "请稍候，正在清洗并写入本地数据库";
+    } else if (state.module === "center") {
+      els.uploadTitle.textContent = "上传数据";
+      els.uploadHint.textContent = "在下方流水线卡片中选择要上传的数据";
     } else {
       els.uploadTitle.textContent = config().uploadTitle;
       els.uploadHint.textContent = config().uploadHint;
@@ -1566,12 +1700,29 @@
   }
 
   function updateModuleUI() {
-    const isPoints = state.module === "points";
     for (const button of els.moduleButtons) {
       const active = button.dataset.module === state.module;
       button.classList.toggle("active", active);
       button.setAttribute("aria-selected", active ? "true" : "false");
     }
+    if (state.module === "center") {
+      els.centerView.classList.remove("hidden");
+      els.pointsView.classList.add("hidden");
+      els.settingsView.classList.add("hidden");
+      els.summaryCards.classList.add("hidden");
+      els.reasonBar.classList.add("hidden");
+      els.dataToolbar.classList.add("hidden");
+      els.tablePanel.classList.add("hidden");
+      els.uploadTrigger.classList.add("hidden");
+      els.versionSection.classList.add("hidden");
+      els.exportBtn.classList.add("hidden");
+      els.settingsButton.classList.remove("active");
+      document.title = "版本中心 · 数据管理";
+      setUploading(false);
+      return;
+    }
+    els.centerView.classList.add("hidden");
+    const isPoints = state.module === "points";
     els.searchInput.placeholder = config().searchPlaceholder;
     els.fileInput.accept = (
       config().fileExtensions || [".xlsx"]
@@ -1583,6 +1734,7 @@
     els.dataToolbar.classList.toggle("hidden", isPoints);
     els.tablePanel.classList.toggle("hidden", isPoints);
     els.uploadTrigger.classList.toggle("hidden", isPoints);
+    els.versionSection.classList.remove("hidden");
     els.exportBtn.classList.toggle("hidden", false);
     if (isPoints) {
       els.reasonBar.classList.add("hidden");
@@ -1633,8 +1785,14 @@
   }
 
   async function activateModule(moduleKey) {
+    closeCycleModal();
+    closeUploadWizard();
     if (settingsState.active) {
       exitSettings();
+    }
+    if (moduleKey === "center") {
+      await activateCenter();
+      return;
     }
     if (moduleKey === "points") {
       await activatePointsModule();
@@ -1664,6 +1822,1236 @@
     renderFilterOptions(null);
     clearView();
     await loadVersions();
+  }
+
+  // ---------- version center ----------
+
+  function formatCenterVersion(key) {
+    if (!key) {
+      return "—";
+    }
+    if (/^\d{14}$/.test(key)) {
+      return formatVersion(key);
+    }
+    if (/^\d{4}-\d{2}$/.test(key)) {
+      return `${key.slice(0, 4)}年${key.slice(5, 7)}月`;
+    }
+    return String(key);
+  }
+
+  function addDays(value, days) {
+    const date = new Date(`${value}T00:00:00`);
+    date.setDate(date.getDate() + days);
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return `${year}-${month}-${day}`;
+  }
+
+  async function activateCenter() {
+    if (settingsState.active) {
+      exitSettings();
+    }
+    state.module = "center";
+    state.initialized = true;
+    closeDrawer();
+    closeConfirm();
+    closeDateModal();
+    closeMonthModal();
+    updateModuleUI();
+    els.versionTitle.textContent = "版本中心";
+    els.versionMeta.textContent =
+      "按周期组织所有数据版本 · 先完成月度基线，再更新本周数据";
+    await loadCenter();
+  }
+
+  async function loadCenter(monthId = centerState.monthId, weekId = centerState.weekId) {
+    centerSeq += 1;
+    const seq = centerSeq;
+    centerState.loading = true;
+    try {
+      const params = new URLSearchParams();
+      if (monthId) {
+        params.set("month_cycle_id", monthId);
+      }
+      if (weekId) {
+        params.set("week_cycle_id", weekId);
+      }
+      const [overview, weekCycles] = await Promise.all([
+        api(`/api/version-center/overview?${params.toString()}`),
+        api("/api/version-center/cycles?level=week"),
+      ]);
+      if (seq !== centerSeq || state.module !== "center") {
+        return;
+      }
+      centerState.overview = overview;
+      centerState.weekCycles = weekCycles;
+      centerState.monthId = overview.month_cycle?.id ?? null;
+      centerState.weekId = overview.week_cycle?.id ?? null;
+      renderCenter();
+      if (centerState.monthId) {
+        await loadCenterTree(centerState.monthId);
+      } else {
+        els.centerTree.replaceChildren();
+      }
+    } catch (error) {
+      if (seq === centerSeq) {
+        toast(`无法读取版本中心：${error.message}`, "error", 6000);
+      }
+    } finally {
+      if (seq === centerSeq) {
+        centerState.loading = false;
+      }
+    }
+  }
+
+  function renderCenter() {
+    const overview = centerState.overview;
+    if (!overview) {
+      return;
+    }
+    if (!overview.months.length) {
+      els.centerMonthSelect.replaceChildren(
+        new Option("暂无月度大版本", "")
+      );
+      els.centerWeekSelect.replaceChildren(
+        new Option("暂无周度小版本", "")
+      );
+      els.centerCompletion.replaceChildren();
+      renderCenterNext([]);
+      renderCenterPipeline();
+      renderCenterTimeline();
+      els.centerTree.replaceChildren(
+        emptyCenterHint("还没有月度大版本，点击右上角「新建大版本」开始。")
+      );
+      return;
+    }
+
+    fillCenterSelect(
+      els.centerMonthSelect,
+      overview.months,
+      overview.month_cycle?.id,
+      "请选择月度大版本"
+    );
+    const weeks = overview.weeks || [];
+    fillCenterSelect(
+      els.centerWeekSelect,
+      weeks,
+      overview.week_cycle?.id,
+      "请选择周度小版本"
+    );
+    els.centerWeekSelect.disabled = !weeks.length;
+    els.centerDeleteWeek.disabled = !overview.week_cycle;
+    renderCenterCompletion(overview);
+    renderCenterNext(overview.next_actions || []);
+    renderCenterPipeline();
+    renderCenterTimeline();
+  }
+
+  function fillCenterSelect(select, items, selectedId, placeholder) {
+    select.replaceChildren();
+    const empty = new Option(placeholder, "");
+    empty.disabled = true;
+    select.append(empty);
+    for (const item of items) {
+      const option = new Option(
+        `${item.label}（${item.period_start} ~ ${item.period_end}）`,
+        String(item.id)
+      );
+      select.append(option);
+    }
+    select.value = selectedId ? String(selectedId) : "";
+    if (!select.value && items.length) {
+      select.value = String(items[0].id);
+    }
+  }
+
+  function renderCenterCompletion(overview) {
+    els.centerCompletion.replaceChildren(
+      completionPill("月度基线", overview.month_completion),
+      completionPill("本周数据", overview.week_completion)
+    );
+  }
+
+  function completionPill(label, completion) {
+    const pill = document.createElement("span");
+    pill.className = "completion-pill";
+    const ring = document.createElement("span");
+    ring.className = "completion-ring";
+    ring.textContent = `${completion.percent}%`;
+    ring.style.background =
+      completion.percent >= 100
+        ? "#12b76a"
+        : completion.percent >= 50
+          ? "#f79009"
+          : "#2563eb";
+    const text = document.createElement("span");
+    text.innerHTML = `${label} <strong>${completion.ready + completion.anomaly}/${completion.total}</strong>`;
+    if (completion.anomaly) {
+      text.innerHTML += ` · 异常 ${completion.anomaly}`;
+    }
+    pill.append(ring, text);
+    return pill;
+  }
+
+  function renderCenterNext(actions) {
+    const head = document.createElement("div");
+    head.className = "center-next-head";
+    const title = document.createElement("h3");
+    title.textContent = "现在该做什么";
+    const note = document.createElement("span");
+    note.textContent = actions.length
+      ? "按顺序完成，数据会自动串联到对应版本"
+      : "当前周期数据已准备齐全";
+    head.append(title, note);
+
+    const list = document.createElement("div");
+    list.className = "center-next-list";
+    if (!actions.length) {
+      const empty = document.createElement("div");
+      empty.className = "center-next-empty";
+      empty.textContent = "本周期所有关键数据都已就绪，可以继续审核或导出。";
+      list.append(empty);
+    } else {
+      actions.forEach((action, index) => {
+        const item = document.createElement("div");
+        item.className = "center-next-item";
+        const number = document.createElement("span");
+        number.className = "center-next-index";
+        number.textContent = String(index + 1);
+        const copy = document.createElement("span");
+        copy.className = "center-next-copy";
+        const label = document.createElement("strong");
+        label.textContent = action.label;
+        const detail = document.createElement("small");
+        detail.textContent = action.detail || "";
+        copy.append(label, detail);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-ghost btn-small";
+        button.textContent = "去处理";
+        button.addEventListener("click", () => handleCenterAction(action));
+        item.append(number, copy, button);
+        list.append(item);
+      });
+    }
+    els.centerNext.replaceChildren(head, list);
+  }
+
+  function handleCenterAction(action) {
+    if (action.action === "create_month") {
+      openCycleModal("month");
+      return;
+    }
+    if (action.action === "create_week") {
+      openCycleModal("week");
+      return;
+    }
+    if (action.action === "upload") {
+      openUploadWizard(action.dataset);
+      return;
+    }
+    if (action.action === "review") {
+      const card = findCenterCard(action.dataset);
+      if (card?.effective) {
+        openDatasetVersion(action.dataset, card.effective.id);
+      }
+      return;
+    }
+    if (action.action === "edit_points") {
+      activateModule("points");
+    }
+  }
+
+  function findCenterCard(dataset) {
+    const overview = centerState.overview;
+    if (!overview) {
+      return null;
+    }
+    return [...overview.month_cards, ...overview.week_cards].find(
+      (card) => card.dataset === dataset
+    );
+  }
+
+  function renderCenterPipeline() {
+    const overview = centerState.overview;
+    const columns = [
+      buildBaseColumn(overview),
+      buildDatasetColumn("月度数据", "构建本月数据基线", overview?.month_cards || [], "month"),
+      buildDatasetColumn("周度数据", "基于月度基线更新", overview?.week_cards || [], "week"),
+    ];
+    els.centerPipeline.replaceChildren(...columns);
+  }
+
+  function buildBaseColumn(overview) {
+    const column = document.createElement("section");
+    column.className = "pipeline-column";
+    const head = pipelineHead("基础规则", "长期有效，月度大版本引用其快照", "基础");
+    const card = document.createElement("div");
+    card.className = "dataset-card";
+    const pointRange = overview?.point_range;
+    card.classList.add(pointRange ? "is-ready" : "is-missing");
+
+    const cardHead = document.createElement("div");
+    cardHead.className = "dataset-card-head";
+    const titleWrap = document.createElement("span");
+    titleWrap.className = "dataset-card-title";
+    titleWrap.innerHTML = `<span class="dataset-dot"></span><strong>积分区间</strong>`;
+    const badge = document.createElement("span");
+    badge.className = "dataset-status";
+    badge.textContent = pointRange ? "已就绪" : "未设置";
+    cardHead.append(titleWrap, badge);
+
+    const meta = document.createElement("div");
+    meta.className = "dataset-meta";
+    if (pointRange) {
+      meta.innerHTML =
+        `<span>方案日期 <strong>${pointRange.version_key}</strong></span>` +
+        `<span>区间数 ${pointRange.total_rows} · 更新 ${pointRange.uploaded_at || "—"}</span>`;
+    } else {
+      meta.textContent = "尚未配置积分区间，客户积分将无法按区间分档。";
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "dataset-actions";
+    const settingsButton = document.createElement("button");
+    settingsButton.type = "button";
+    settingsButton.className = "btn btn-ghost btn-small";
+    settingsButton.textContent = "去设置";
+    settingsButton.addEventListener("click", () => enterSettings());
+    actions.append(settingsButton);
+
+    if (pointRange && overview?.month_cycle) {
+      const bindButton = document.createElement("button");
+      bindButton.type = "button";
+      bindButton.className = "btn btn-ghost btn-small";
+      bindButton.textContent = "更新引用";
+      bindButton.addEventListener("click", () =>
+        bindPointRange(overview.month_cycle.id, pointRange.id)
+      );
+      actions.append(bindButton);
+    }
+
+    card.append(cardHead, meta, actions);
+    column.append(head, card);
+    return column;
+  }
+
+  function buildDatasetColumn(title, subtitle, cards, level) {
+    const column = document.createElement("section");
+    column.className = "pipeline-column";
+    column.append(
+      pipelineHead(
+        title,
+        subtitle,
+        level === "month" ? "基线" : "执行"
+      )
+    );
+
+    const hasCycle =
+      level === "month"
+        ? Boolean(centerState.overview?.month_cycle)
+        : Boolean(centerState.overview?.week_cycle);
+
+    if (!hasCycle) {
+      column.append(
+        emptyCenterHint(
+          level === "month"
+            ? "请先新建月度大版本，再上传月度数据。"
+            : "请先新建周度小版本，再上传本周数据。"
+        )
+      );
+      return column;
+    }
+
+    for (const card of cards) {
+      column.append(renderDatasetCard(card, level));
+    }
+    return column;
+  }
+
+  function pipelineHead(title, subtitle, flow) {
+    const head = document.createElement("div");
+    head.className = "pipeline-column-head";
+    const copy = document.createElement("div");
+    const heading = document.createElement("h3");
+    heading.textContent = title;
+    const text = document.createElement("p");
+    text.textContent = subtitle;
+    copy.append(heading, text);
+    const chip = document.createElement("span");
+    chip.className = "pipeline-flow";
+    chip.textContent = flow;
+    head.append(copy, chip);
+    return head;
+  }
+
+  function renderDatasetCard(card, level) {
+    const meta = CENTER_DATASETS[card.dataset] || {};
+    const status = CENTER_STATUS[card.status] || CENTER_STATUS.missing;
+    const element = document.createElement("article");
+    element.className = `dataset-card ${status.className}`;
+    if (meta.autoNote) {
+      element.classList.add("is-auto");
+    }
+
+    const head = document.createElement("div");
+    head.className = "dataset-card-head";
+    const titleWrap = document.createElement("span");
+    titleWrap.className = "dataset-card-title";
+    titleWrap.innerHTML = `<span class="dataset-dot"></span><strong>${card.label}</strong>`;
+    const badge = document.createElement("span");
+    badge.className = "dataset-status";
+    badge.textContent = status.label;
+    head.append(titleWrap, badge);
+
+    const metaBox = document.createElement("div");
+    metaBox.className = "dataset-meta";
+    if (card.effective) {
+      metaBox.innerHTML =
+        `<span>当前版本 <strong>${formatCenterVersion(card.effective.version_key)}</strong></span>` +
+        `<span>上传 ${card.effective.uploaded_at || "—"}` +
+        ` · 记录 ${card.effective.total_rows}` +
+        (card.pending_rows ? ` · 待审 ${card.pending_rows}` : "") +
+        `</span>` +
+        (card.versions_count > 1
+          ? `<span>本周期共 ${card.versions_count} 个版本</span>`
+          : "");
+    } else {
+      metaBox.textContent = "尚未上传";
+    }
+
+    const deps = document.createElement("div");
+    deps.className = "dataset-deps";
+    for (const dep of meta.deps || []) {
+      const chip = document.createElement("span");
+      chip.className = `dep-chip${dep.gate === "hard" ? " is-hard" : ""}`;
+      chip.textContent = `${dep.label} ${dep.gate === "hard" ? "强依赖" : "弱依赖"}`;
+      deps.append(chip);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "dataset-actions";
+
+    if (card.effective) {
+      const viewButton = document.createElement("button");
+      viewButton.type = "button";
+      viewButton.className = "btn btn-ghost btn-small";
+      viewButton.textContent = "查看";
+      viewButton.addEventListener("click", () =>
+        openDatasetVersion(card.dataset, card.effective.id)
+      );
+      actions.append(viewButton);
+    }
+
+    if (meta.uploadable) {
+      const uploadButton = document.createElement("button");
+      uploadButton.type = "button";
+      uploadButton.className = "btn btn-ghost btn-small";
+      uploadButton.textContent = card.effective ? "上传更新" : "上传";
+      uploadButton.addEventListener("click", () =>
+        openUploadWizard(card.dataset)
+      );
+      actions.append(uploadButton);
+    } else if (card.dataset === "product_point") {
+      const openButton = document.createElement("button");
+      openButton.type = "button";
+      openButton.className = "btn btn-ghost btn-small";
+      openButton.textContent = "打开商品积分";
+      openButton.addEventListener("click", () => activateModule("points"));
+      actions.append(openButton);
+    } else if (card.dataset === "product_point_small") {
+      const editButton = document.createElement("button");
+      editButton.type = "button";
+      editButton.className = "btn btn-ghost btn-small";
+      editButton.textContent = "维护本期";
+      editButton.addEventListener("click", () => activateModule("points"));
+      actions.append(editButton);
+    }
+
+    if (card.versions_count > 0) {
+      const deleteButton = document.createElement("button");
+      deleteButton.type = "button";
+      deleteButton.className = "icon-btn";
+      deleteButton.title = "删除当前生效版本";
+      deleteButton.innerHTML = TRASH_ICON;
+      deleteButton.addEventListener("click", () => {
+        if (card.effective) {
+          askDeleteCenterVersion(
+            card.dataset,
+            card.effective.id,
+            `${card.label} ${formatCenterVersion(card.effective.version_key)}`
+          );
+        }
+      });
+      actions.append(deleteButton);
+    }
+
+    element.append(head, metaBox);
+    if (deps.children.length) {
+      element.append(deps);
+    }
+    if (meta.autoNote) {
+      const note = document.createElement("span");
+      note.className = "dataset-auto-note";
+      note.textContent = meta.autoNote;
+      element.append(note);
+    }
+    element.append(actions);
+    return element;
+  }
+
+  function renderCenterTimeline() {
+    const overview = centerState.overview;
+    els.centerTimeline.replaceChildren();
+    if (!overview?.months.length) {
+      els.centerTimeline.append(
+        emptyCenterHint("创建月度大版本后，这里会显示月份与周度版本时间轴。")
+      );
+      return;
+    }
+    for (const month of overview.months) {
+      const block = document.createElement("div");
+      block.className = "timeline-month";
+      if (month.id === overview.month_cycle?.id) {
+        block.classList.add("is-active");
+      }
+      const head = document.createElement("div");
+      head.className = "timeline-month-head";
+      const label = document.createElement("strong");
+      label.textContent = month.label;
+      const range = document.createElement("span");
+      range.textContent = `${month.period_start} ~ ${month.period_end}`;
+      head.append(label, range);
+      head.addEventListener("click", () => loadCenter(month.id, null));
+
+      const weeks = document.createElement("div");
+      weeks.className = "timeline-weeks";
+      const monthWeeks = centerState.weekCycles.filter(
+        (week) => week.parent_id === month.id
+      );
+      if (!monthWeeks.length) {
+        const empty = document.createElement("span");
+        empty.className = "timeline-week is-empty";
+        empty.textContent = "尚无周度版本";
+        weeks.append(empty);
+      } else {
+        for (const week of monthWeeks) {
+          const chip = document.createElement("button");
+          chip.type = "button";
+          chip.className = "timeline-week";
+          chip.textContent = week.label;
+          if (week.id === overview.week_cycle?.id) {
+            chip.classList.add("is-active");
+          }
+          chip.addEventListener("click", (event) => {
+            event.stopPropagation();
+            loadCenter(month.id, week.id);
+          });
+          weeks.append(chip);
+        }
+      }
+      block.append(head, weeks);
+      els.centerTimeline.append(block);
+    }
+  }
+
+  async function loadCenterTree(monthId) {
+    try {
+      const tree = await api(`/api/version-center/tree/${monthId}`);
+      if (state.module !== "center" || centerState.monthId !== monthId) {
+        return;
+      }
+      centerState.tree = tree;
+      renderCenterTree();
+    } catch (error) {
+      toast(`无法读取版本树：${error.message}`, "error", 6000);
+    }
+  }
+
+  function renderCenterTree() {
+    const tree = centerState.tree;
+    els.centerTree.replaceChildren();
+    if (!tree) {
+      return;
+    }
+    const month = document.createElement("div");
+    month.className = "tree-month";
+    const head = document.createElement("div");
+    head.className = "tree-month-head";
+    const title = document.createElement("span");
+    title.textContent = `${tree.month_cycle.label} · ${tree.month_cycle.period_start} ~ ${tree.month_cycle.period_end}`;
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.className = "btn btn-ghost btn-small";
+    deleteButton.textContent = "删除大版本";
+    deleteButton.addEventListener("click", () =>
+      askDeleteCenterCycle(tree.month_cycle)
+    );
+    head.append(title, deleteButton);
+
+    const body = document.createElement("div");
+    body.className = "tree-body";
+    for (const group of tree.month_datasets) {
+      body.append(renderTreeGroup(group));
+    }
+    const weeks = document.createElement("div");
+    weeks.className = "tree-weeks";
+    if (!tree.weeks.length) {
+      weeks.append(emptyCenterHint("该月还没有周度小版本。"));
+    } else {
+      for (const week of tree.weeks) {
+        weeks.append(renderTreeWeek(week));
+      }
+    }
+    body.append(weeks);
+    month.append(head, body);
+    els.centerTree.append(month);
+  }
+
+  function renderTreeGroup(group) {
+    const element = document.createElement("div");
+    element.className = "tree-group";
+    const title = document.createElement("div");
+    title.className = "tree-group-title";
+    title.innerHTML = `<span>${group.label}</span><span>${group.versions.length} 个版本</span>`;
+    element.append(title);
+    if (!group.versions.length) {
+      element.append(emptyCenterHint("暂无版本"));
+      return element;
+    }
+    for (const version of group.versions) {
+      element.append(renderTreeVersion(group.dataset, version));
+    }
+    return element;
+  }
+
+  function renderTreeVersion(dataset, version) {
+    const row = document.createElement("div");
+    row.className = "tree-version";
+    if (version.is_effective) {
+      row.classList.add("is-effective");
+    }
+    const copy = document.createElement("div");
+    copy.className = "tree-version-copy";
+    const title = document.createElement("strong");
+    title.textContent =
+      formatCenterVersion(version.version_key) +
+      (version.is_effective ? " · 当前生效" : "");
+    const sub = document.createElement("small");
+    sub.textContent =
+      `${version.uploaded_at || "—"} · 记录 ${version.total_rows}` +
+      (version.pending_rows ? ` · 待审 ${version.pending_rows}` : "");
+    copy.append(title, sub);
+
+    const actions = document.createElement("span");
+    const viewButton = document.createElement("button");
+    viewButton.type = "button";
+    viewButton.className = "icon-btn";
+    viewButton.title = "查看该版本";
+    viewButton.innerHTML = `
+      <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+        <path d="M4 12s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6Z" fill="none" stroke="currentColor" stroke-width="1.6"/>
+        <circle cx="12" cy="12" r="2.4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+      </svg>`;
+    viewButton.addEventListener("click", () =>
+      openDatasetVersion(dataset, version.id)
+    );
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.className = "icon-btn";
+    deleteButton.title = "删除该版本";
+    deleteButton.innerHTML = TRASH_ICON;
+    deleteButton.addEventListener("click", () =>
+      askDeleteCenterVersion(
+        dataset,
+        version.id,
+        `${CENTER_DATASETS[dataset]?.label || dataset} ${formatCenterVersion(version.version_key)}`
+      )
+    );
+    actions.append(viewButton, deleteButton);
+    row.append(copy, actions);
+    return row;
+  }
+
+  function renderTreeWeek(week) {
+    const element = document.createElement("div");
+    element.className = "tree-week";
+    const head = document.createElement("div");
+    head.className = "tree-week-head";
+    const title = document.createElement("span");
+    title.textContent = `${week.label} · ${week.period_start} ~ ${week.period_end}`;
+    const actions = document.createElement("span");
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.className = "btn btn-ghost btn-small";
+    deleteButton.textContent = "删除小版本";
+    deleteButton.addEventListener("click", () => askDeleteCenterCycle(week));
+    actions.append(deleteButton);
+    head.append(title, actions);
+
+    const body = document.createElement("div");
+    body.className = "tree-body";
+    for (const group of week.datasets) {
+      body.append(renderTreeGroup(group));
+    }
+    element.append(head, body);
+    return element;
+  }
+
+  function emptyCenterHint(text) {
+    const empty = document.createElement("div");
+    empty.className = "tree-empty";
+    empty.textContent = text;
+    return empty;
+  }
+
+  async function openDatasetVersion(dataset, versionId) {
+    const meta = CENTER_DATASETS[dataset];
+    if (!meta) {
+      return;
+    }
+    if (dataset === "product_point_small") {
+      try {
+        const data = await api(
+          `/api/product-points/small-versions/${versionId}`
+        );
+        await activateModule("points");
+        await selectPointsVersion(data.version.id);
+        await viewPointsSmallVersion(versionId);
+      } catch (error) {
+        toast(error.message, "error", 6000);
+      }
+      return;
+    }
+    if (dataset === "product_point") {
+      await activateModule("points");
+      await selectPointsVersion(versionId);
+      return;
+    }
+    await activateModule(meta.module);
+    await selectVersion(versionId);
+  }
+
+  async function bindPointRange(cycleId, pointRangeId) {
+    try {
+      await api(`/api/version-center/cycles/${cycleId}/point-range`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ point_range_version_id: pointRangeId }),
+      });
+      toast("已更新本月积分区间引用", "success");
+      await loadCenter(centerState.monthId, centerState.weekId);
+    } catch (error) {
+      toast(error.message, "error", 6000);
+    }
+  }
+
+  // ---------- center delete ----------
+
+  function askDeleteCenterVersion(dataset, versionId, label) {
+    openConfirm({
+      title: "删除数据版本",
+      text: `将删除「${label}」这个版本，删除后无法恢复。`,
+      confirmLabel: "确认删除",
+      danger: true,
+      action: () => deleteCenterVersion(dataset, versionId),
+    });
+  }
+
+  async function deleteCenterVersion(dataset, versionId, force = false) {
+    setLoading(true);
+    try {
+      const suffix = force ? "?force=true" : "";
+      await api(
+        `/api/version-center/versions/${dataset}/${versionId}${suffix}`,
+        { method: "DELETE" }
+      );
+      toast("数据版本已删除", "success");
+      await loadCenter(centerState.monthId, centerState.weekId);
+    } catch (error) {
+      if (error.detail?.code === "referenced" && !force) {
+        const labels = (error.detail.references || [])
+          .map((item) => item.label)
+          .join("、");
+        openConfirm({
+          title: "该版本仍被下游引用",
+          text:
+            `${error.message}` +
+            (labels ? `：${labels}。` : "。") +
+            "下游数据会保留，并标记为“来源已失效”。",
+          confirmLabel: "仍要删除",
+          danger: true,
+          action: () => deleteCenterVersion(dataset, versionId, true),
+        });
+      } else {
+        toast(error.message, "error", 6000);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function askDeleteCenterCycle(cycle) {
+    const isMonth = cycle.level === "month";
+    openConfirm({
+      title: `删除${isMonth ? "月度大版本" : "周度小版本"}「${cycle.label}」`,
+      text:
+        "只有周期内没有任何数据版本" +
+        (isMonth ? "和下级周度小版本" : "") +
+        "时才允许删除。请先清理周期内的版本。",
+      confirmLabel: "确认删除",
+      danger: true,
+      action: () => deleteCenterCycle(cycle),
+    });
+  }
+
+  async function deleteCenterCycle(cycle) {
+    setLoading(true);
+    try {
+      await api(`/api/version-center/cycles/${cycle.id}`, {
+        method: "DELETE",
+      });
+      toast("周期已删除", "success");
+      await loadCenter(
+        cycle.level === "month" ? null : cycle.parent_id,
+        null
+      );
+    } catch (error) {
+      if (error.detail?.code === "cycle_not_empty") {
+        const details = error.detail.details || [];
+        const text = details
+          .slice(0, 4)
+          .map((item) =>
+            item.type === "cycle"
+              ? `下级周期「${item.label}」`
+              : `${item.label}版本`
+          )
+          .join("、");
+        toast(
+          `无法删除：周期内仍有 ${text}${details.length > 4 ? " 等" : ""}`,
+          "error",
+          7000
+        );
+      } else {
+        toast(error.message, "error", 6000);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // ---------- cycle modal ----------
+
+  function openCycleModal(level) {
+    const months = centerState.overview?.months || [];
+    els.cycleLevel.value = level;
+    els.cycleError.textContent = "";
+    els.cycleError.classList.add("hidden");
+    els.cycleLabel.value = "";
+    const today = todayValue();
+    if (level === "month") {
+      els.cycleTitle.textContent = "新建月度大版本";
+      els.cycleText.textContent =
+        "月度大版本是本月所有数据的基础容器，同一自然月只建立一次。";
+      els.cycleMonthField.classList.remove("hidden");
+      els.cycleParentField.classList.add("hidden");
+      els.cycleStartField.classList.add("hidden");
+      els.cycleEndField.classList.add("hidden");
+      els.cycleMonth.value = today.slice(0, 7);
+    } else {
+      els.cycleTitle.textContent = "新建周度小版本";
+      els.cycleText.textContent =
+        "周度小版本必须归属某个月度大版本，可自定义起止日期。";
+      els.cycleMonthField.classList.add("hidden");
+      els.cycleParentField.classList.remove("hidden");
+      els.cycleStartField.classList.remove("hidden");
+      els.cycleEndField.classList.remove("hidden");
+      els.cycleParent.replaceChildren();
+      for (const month of months) {
+        els.cycleParent.append(
+          new Option(month.label, String(month.id))
+        );
+      }
+      if (centerState.monthId) {
+        els.cycleParent.value = String(centerState.monthId);
+      }
+      const monthCycle = months.find(
+        (month) => month.id === centerState.monthId
+      );
+      const start =
+        monthCycle && monthCycle.period_start > today
+          ? monthCycle.period_start
+          : today;
+      els.cycleStart.value = start;
+      els.cycleEnd.value = addDays(start, 6);
+    }
+    els.cycleOverlay.classList.remove("hidden");
+    els.cycleConfirm.focus();
+  }
+
+  function closeCycleModal() {
+    els.cycleOverlay.classList.add("hidden");
+  }
+
+  async function confirmCycle() {
+    const level = els.cycleLevel.value;
+    const payload = { level };
+    if (level === "month") {
+      if (!els.cycleMonth.value) {
+        showCycleError("请选择所属月份");
+        return;
+      }
+      payload.period_start = `${els.cycleMonth.value}-01`;
+      payload.label = els.cycleLabel.value.trim() || undefined;
+    } else {
+      if (!els.cycleParent.value) {
+        showCycleError("请选择所属月度大版本");
+        return;
+      }
+      if (!els.cycleStart.value || !els.cycleEnd.value) {
+        showCycleError("请填写周期起止日期");
+        return;
+      }
+      payload.parent_id = Number(els.cycleParent.value);
+      payload.period_start = els.cycleStart.value;
+      payload.period_end = els.cycleEnd.value;
+      payload.label = els.cycleLabel.value.trim() || undefined;
+    }
+    try {
+      const cycle = await api("/api/version-center/cycles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closeCycleModal();
+      toast("周期已创建", "success");
+      await loadCenter(
+        level === "month" ? cycle.id : cycle.parent_id,
+        level === "week" ? cycle.id : null
+      );
+    } catch (error) {
+      showCycleError(error.message);
+    }
+  }
+
+  function showCycleError(message) {
+    els.cycleError.textContent = message;
+    els.cycleError.classList.remove("hidden");
+  }
+
+  // ---------- upload wizard ----------
+
+  function openUploadWizard(dataset, presetFile = null) {
+    const meta = CENTER_DATASETS[dataset];
+    const config = CENTER_UPLOAD[dataset];
+    if (!meta || !config) {
+      toast("该数据由系统自动生成，无需单独上传", "error", 5000);
+      return;
+    }
+    const overview = centerState.overview;
+    if (!overview?.months.length) {
+      toast("请先新建月度大版本", "error", 5000);
+      openCycleModal("month");
+      return;
+    }
+
+    wizardState.dataset = dataset;
+    wizardState.file = presetFile || null;
+    wizardState.check = null;
+    wizardState.cycleId = null;
+    els.wizardTitle.textContent = `上传${meta.label}`;
+    els.wizardSubtitle.textContent =
+      meta.level === "month"
+        ? "选择所属月度大版本，系统会先检查上游依赖。"
+        : "选择所属月度大版本和本周小版本，系统会先检查上游依赖。";
+    els.wizardError.textContent = "";
+    els.wizardError.classList.add("hidden");
+    els.wizardFile.accept = config.accept;
+    els.wizardFile.value = "";
+    els.wizardFileName.textContent = presetFile
+      ? presetFile.name
+      : "点击选择文件";
+    els.wizardFileHint.textContent =
+      config.accept === ".xlsx" ? "支持 .xlsx 文件" : "支持 .xls / .xlsx 文件";
+
+    els.wizardMonth.replaceChildren();
+    for (const month of overview.months) {
+      els.wizardMonth.append(new Option(month.label, String(month.id)));
+    }
+    if (centerState.monthId) {
+      els.wizardMonth.value = String(centerState.monthId);
+    }
+
+    els.wizardWeekField.classList.toggle(
+      "hidden",
+      meta.level !== "week"
+    );
+    fillWizardWeeks();
+    renderWizardExtra();
+    els.wizardOverlay.classList.remove("hidden");
+    refreshWizardDeps();
+    updateWizardConfirm();
+  }
+
+  function fillWizardWeeks() {
+    els.wizardWeek.replaceChildren();
+    const monthId = Number(els.wizardMonth.value);
+    const weeks = centerState.weekCycles.filter(
+      (week) => week.parent_id === monthId
+    );
+    if (!weeks.length) {
+      els.wizardWeek.append(new Option("请先新建小版本", ""));
+      els.wizardWeek.disabled = true;
+      return;
+    }
+    els.wizardWeek.disabled = false;
+    for (const week of weeks) {
+      els.wizardWeek.append(new Option(week.label, String(week.id)));
+    }
+    const preferred =
+      centerState.weekId && weeks.some((week) => week.id === centerState.weekId)
+        ? centerState.weekId
+        : weeks[0].id;
+    els.wizardWeek.value = String(preferred);
+  }
+
+  function wizardSelectedCycleId() {
+    const meta = CENTER_DATASETS[wizardState.dataset];
+    if (!meta) {
+      return null;
+    }
+    if (meta.level === "month") {
+      return els.wizardMonth.value ? Number(els.wizardMonth.value) : null;
+    }
+    return els.wizardWeek.value ? Number(els.wizardWeek.value) : null;
+  }
+
+  function selectedMonthCycle() {
+    const id = Number(els.wizardMonth.value);
+    return (centerState.overview?.months || []).find(
+      (month) => month.id === id
+    );
+  }
+
+  function selectedWeekCycle() {
+    const id = Number(els.wizardWeek.value);
+    return centerState.weekCycles.find((week) => week.id === id);
+  }
+
+  function renderWizardExtra() {
+    els.wizardExtra.replaceChildren();
+    const dataset = wizardState.dataset;
+    if (dataset === "inventory") {
+      const week = selectedWeekCycle();
+      const label = document.createElement("label");
+      label.className = "date-field";
+      label.innerHTML = "<span>库存快照日期</span>";
+      const input = document.createElement("input");
+      input.type = "date";
+      input.id = "wizardSnapshotDate";
+      input.value = week?.period_end || todayValue();
+      label.append(input);
+      els.wizardExtra.append(label);
+    } else if (dataset === "price") {
+      const month = selectedMonthCycle();
+      const label = document.createElement("label");
+      label.className = "date-field";
+      label.innerHTML = "<span>价格归属月份</span>";
+      const input = document.createElement("input");
+      input.type = "text";
+      input.id = "wizardPriceMonth";
+      input.readOnly = true;
+      input.value = month ? month.period_start.slice(0, 7) : "";
+      label.append(input);
+      els.wizardExtra.append(label);
+    }
+  }
+
+  async function refreshWizardDeps() {
+    const cycleId = wizardSelectedCycleId();
+    wizardState.cycleId = cycleId;
+    wizardState.check = null;
+    els.wizardDeps.replaceChildren();
+    if (!cycleId) {
+      const hint = document.createElement("div");
+      hint.className = "wizard-deps-title";
+      hint.textContent = "请先选择版本周期";
+      els.wizardDeps.append(hint);
+      updateWizardConfirm();
+      return;
+    }
+    const loading = document.createElement("div");
+    loading.className = "wizard-deps-title";
+    loading.textContent = "正在检查上游依赖…";
+    els.wizardDeps.append(loading);
+    try {
+      const check = await api("/api/version-center/upload-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset: wizardState.dataset,
+          cycle_id: cycleId,
+        }),
+      });
+      wizardState.check = check;
+      renderWizardDeps(check);
+    } catch (error) {
+      const hint = document.createElement("div");
+      hint.className = "wizard-deps-title";
+      hint.textContent = error.message;
+      els.wizardDeps.replaceChildren(hint);
+    }
+    updateWizardConfirm();
+  }
+
+  function renderWizardDeps(check) {
+    els.wizardDeps.replaceChildren();
+    const title = document.createElement("div");
+    title.className = "wizard-deps-title";
+    title.textContent = "上游依赖检查";
+    els.wizardDeps.append(title);
+    if (!check.items.length) {
+      const ok = document.createElement("div");
+      ok.className = "wizard-deps-ok";
+      ok.textContent = "该数据没有上游依赖，可以直接上传。";
+      els.wizardDeps.append(ok);
+      return;
+    }
+    for (const item of check.items) {
+      const row = document.createElement("div");
+      row.className = "wizard-dep";
+      const name = document.createElement("span");
+      name.className = "wizard-dep-name";
+      name.innerHTML = `${item.label}<span class="dep-chip${item.gate === "hard" ? " is-hard" : ""}">${item.gate === "hard" ? "强依赖" : "弱依赖"}</span>`;
+      const status = document.createElement("span");
+      status.className = "wizard-dep-status";
+      if (item.status === "ready") {
+        status.textContent = `已就绪 · ${formatCenterVersion(item.version_key)}`;
+      } else if (item.status === "anomaly") {
+        status.textContent = "有异常，仍可继续";
+        status.classList.add("is-soft");
+      } else if (item.gate === "hard") {
+        status.textContent = "缺失，必须先上传";
+        status.classList.add("is-missing");
+      } else {
+        status.textContent = "未设置，可继续";
+        status.classList.add("is-soft");
+      }
+      row.append(name, status);
+      els.wizardDeps.append(row);
+    }
+    if (check.hard_missing.length) {
+      const hint = document.createElement("div");
+      hint.className = "wizard-dep-status is-missing";
+      hint.textContent = "请先关闭本窗口，上传上游数据后再回来。";
+      els.wizardDeps.append(hint);
+    } else if (check.soft_missing.length) {
+      const hint = document.createElement("div");
+      hint.className = "wizard-dep-status is-soft";
+      hint.textContent = "弱依赖未设置，上传后会标记基线不完整。";
+      els.wizardDeps.append(hint);
+    }
+  }
+
+  function updateWizardConfirm() {
+    const check = wizardState.check;
+    const ready =
+      Boolean(wizardState.file) &&
+      Boolean(wizardState.cycleId) &&
+      Boolean(check?.ok);
+    els.wizardConfirm.disabled = !ready;
+  }
+
+  function closeUploadWizard() {
+    els.wizardOverlay.classList.add("hidden");
+    wizardState.dataset = null;
+    wizardState.file = null;
+    wizardState.cycleId = null;
+    wizardState.check = null;
+  }
+
+  function showWizardError(message) {
+    els.wizardError.textContent = message;
+    els.wizardError.classList.remove("hidden");
+  }
+
+  async function submitWizardUpload() {
+    const dataset = wizardState.dataset;
+    const file = wizardState.file;
+    const cycleId = wizardState.cycleId;
+    if (!dataset || !file || !cycleId) {
+      return;
+    }
+    const config = CENTER_UPLOAD[dataset];
+    const meta = CENTER_DATASETS[dataset];
+    const formData = new FormData();
+    formData.append("file", file, file.name);
+    formData.append("cycle_id", String(cycleId));
+
+    if (dataset === "inventory") {
+      const dateInput = document.getElementById("wizardSnapshotDate");
+      if (!dateInput?.value) {
+        showWizardError("请选择库存快照日期");
+        return;
+      }
+      formData.append("snapshot_date", dateInput.value);
+    }
+    if (dataset === "price") {
+      const month = selectedMonthCycle();
+      if (!month) {
+        showWizardError("请选择价格所属月份");
+        return;
+      }
+      formData.append("price_month", month.period_start.slice(0, 7));
+    }
+
+    setUploading(true);
+    els.wizardConfirm.disabled = true;
+    els.wizardError.classList.add("hidden");
+    try {
+      const version = await api(config.url, {
+        method: "POST",
+        body: formData,
+      });
+      closeUploadWizard();
+      const pending = version.pending_rows || 0;
+      toast(
+        `导入成功：${version.total_rows || 0} 条记录` +
+          (pending ? `，其中 ${pending} 条待审核` : "，全部校验通过"),
+        "success",
+        5200
+      );
+      if (version.product_point_error) {
+        toast(
+          `商品积分生成失败：${version.product_point_error}`,
+          "error",
+          7000
+        );
+      }
+      if (state.module === "center") {
+        await loadCenter(centerState.monthId, centerState.weekId);
+      } else if (state.module === "points") {
+        await loadPointsVersions();
+      } else if (state.module === meta.module) {
+        await loadVersions();
+      }
+    } catch (error) {
+      if (error.detail?.code === "dependency") {
+        const missing = (error.detail.missing || [])
+          .map((item) => item.label)
+          .join("、");
+        showWizardError(
+          `${error.message}${missing ? `：${missing}` : ""}`
+        );
+        refreshWizardDeps();
+      } else {
+        showWizardError(error.message);
+      }
+    } finally {
+      setUploading(false);
+      updateWizardConfirm();
+    }
   }
 
   // ---------- versions ----------
@@ -3194,6 +4582,7 @@
     closeMonthModal();
 
     els.settingsView.classList.remove("hidden");
+    els.centerView.classList.add("hidden");
     els.pointsView.classList.add("hidden");
     els.summaryCards.classList.add("hidden");
     els.reasonBar.classList.add("hidden");
@@ -3220,14 +4609,24 @@
 
     els.settingsView.classList.add("hidden");
     const isPoints = state.module === "points";
+    const isCenter = state.module === "center";
+    els.centerView.classList.toggle("hidden", !isCenter);
     els.pointsView.classList.toggle("hidden", !isPoints);
-    els.summaryCards.classList.toggle("hidden", isPoints);
-    els.dataToolbar.classList.toggle("hidden", isPoints);
-    els.tablePanel.classList.toggle("hidden", isPoints);
-    els.exportBtn.classList.remove("hidden");
-    els.uploadTrigger.classList.toggle("hidden", isPoints);
-    els.versionSection.classList.remove("hidden");
+    els.summaryCards.classList.toggle("hidden", isPoints || isCenter);
+    els.dataToolbar.classList.toggle("hidden", isPoints || isCenter);
+    els.tablePanel.classList.toggle("hidden", isPoints || isCenter);
+    els.exportBtn.classList.toggle("hidden", isCenter);
+    els.uploadTrigger.classList.toggle("hidden", isPoints || isCenter);
+    els.versionSection.classList.toggle("hidden", isCenter);
     els.settingsButton.classList.remove("active");
+
+    if (isCenter) {
+      els.versionTitle.textContent = "版本中心";
+      els.versionMeta.textContent =
+        "按周期组织所有数据版本 · 先完成月度基线，再更新本周数据";
+      document.title = "版本中心 · 数据管理";
+      return;
+    }
 
     if (isPoints && pointsState.tab === "incentive" && incentiveState.detail) {
       updateIncentiveHeader();
@@ -3443,6 +4842,80 @@
     return true;
   }
 
+  async function loadPointsCycleOptions() {
+    try {
+      const weeks = await api("/api/version-center/cycles?level=week");
+      pointsState.weekCycles = weeks;
+      renderPointsCycleOptions(
+        pointsState.detail?.version?.cycle_id || null
+      );
+    } catch (error) {
+      els.pointsCycleSelect.replaceChildren(
+        new Option("周度版本读取失败", "")
+      );
+      els.pointsCycleSelect.disabled = true;
+      pointsState.weekCycles = [];
+      pointsState.cycleId = null;
+    }
+  }
+
+  function renderPointsCycleOptions(monthCycleId = null) {
+    const weeks = pointsState.weekCycles.filter(
+      (week) => !monthCycleId || week.parent_id === monthCycleId
+    );
+    els.pointsCycleSelect.replaceChildren();
+    if (!weeks.length) {
+      els.pointsCycleSelect.append(
+        new Option(
+          monthCycleId
+            ? "本月暂无小版本，请到版本中心新建"
+            : "请先在版本中心新建小版本",
+          ""
+        )
+      );
+      els.pointsCycleSelect.disabled = true;
+      pointsState.cycleId = null;
+      return;
+    }
+    els.pointsCycleSelect.disabled = false;
+    for (const week of weeks) {
+      els.pointsCycleSelect.append(
+        new Option(
+          `${week.label}（${week.period_start} ~ ${week.period_end}）`,
+          String(week.id)
+        )
+      );
+    }
+    let preferred = pointsState.cycleId;
+    if (!weeks.some((week) => week.id === preferred)) {
+      preferred =
+        centerState.weekId &&
+        weeks.some((week) => week.id === centerState.weekId)
+          ? centerState.weekId
+          : weeks[0].id;
+    }
+    els.pointsCycleSelect.value = String(preferred);
+    pointsState.cycleId = preferred;
+  }
+
+  async function switchPointsCycle(week) {
+    if (!week) {
+      return;
+    }
+    pointsState.cycleId = week.id;
+    els.pointsCycleSelect.value = String(week.id);
+    if (pointsState.activeVersionId && pointsState.tab === "nurture") {
+      await loadNurtureVersionData(
+        pointsState.activeVersionId,
+        week.period_end
+      );
+    }
+    const option = els.pointsCycleSelect.selectedOptions[0];
+    if (option) {
+      toast(`已切换到 ${option.textContent}`, "success", 2600);
+    }
+  }
+
   async function activatePointsModule() {
     if (state.module === "points" && state.initialized) {
       return;
@@ -3472,6 +4945,7 @@
     pointsState.dirty = false;
     pointsState.page = 1;
     pointsState.tab = "nurture";
+    pointsState.cycleId = null;
     pointsState.filters = {
       search: "",
       manufacturer: "",
@@ -3496,6 +4970,7 @@
       positiveOnly: false,
     };
 
+    await loadPointsCycleOptions();
     updateModuleUI();
     renderPointsTabs();
     clearPointsView();
@@ -3716,14 +5191,17 @@
     await loadNurtureVersionData(versionId);
   }
 
-  async function loadNurtureVersionData(versionId) {
+  async function loadNurtureVersionData(versionId, baseDate = null) {
     if (!versionId) {
       return;
     }
     setLoading(true);
     try {
+      const query = baseDate
+        ? `?base_date=${encodeURIComponent(baseDate)}`
+        : "";
       const detail = await api(
-        `/api/product-points/versions/${versionId}`
+        `/api/product-points/versions/${versionId}${query}`
       );
       if (
         state.module !== "points" ||
@@ -3742,6 +5220,7 @@
 
   function applyPointsDetail(detail) {
     pointsState.detail = detail;
+    renderPointsCycleOptions(detail.version?.cycle_id || null);
     pointsState.entries = detail.entries || [];
     pointsState.mode = detail.mode;
     pointsState.currentSmallVersion = detail.current_small_version || null;
@@ -3811,6 +5290,10 @@
     if (pointsState.mode === "today") {
       messages.push(
         "今天已有小版本，保存将覆盖当天版本并递增修订号。"
+      );
+    } else if (pointsState.mode === "saved") {
+      messages.push(
+        "当前周期已有小版本，保存将覆盖该周期版本并递增修订号。"
       );
     }
     if (!messages.length) {
@@ -4466,12 +5949,23 @@
     const enabled = pointsState.entries.filter(
       (entry) => entry.is_enabled
     );
-    const existsToday = pointsState.mode === "today";
     const detail = pointsState.detail;
+    const targetWeek = pointsState.weekCycles.find(
+      (week) => week.id === pointsState.cycleId
+    );
+    const targetLabel = targetWeek
+      ? `${targetWeek.label}（${targetWeek.period_end}）`
+      : `${todayValue()}（今天）`;
+    const existsTarget = Boolean(
+      targetWeek &&
+        (detail.small_versions || []).some(
+          (small) => small.version_date === targetWeek.period_end
+        )
+    );
     const text =
       `大版本：${detail.version.version_key}；` +
-      `小版本：${todayValue()}（今天）` +
-      (existsToday ? "，将覆盖当天版本" : "") +
+      `小版本：${targetLabel}` +
+      (existsTarget ? "，将覆盖该周期已有版本" : "") +
       `；品规：${pointsState.entries.length} 个；` +
       `启用：${enabled.length} 个；` +
       `启用本期积分合计：${formatPoints(
@@ -4494,6 +5988,31 @@
     if (!detail || pointsState.saving) {
       return;
     }
+    if (!pointsState.cycleId) {
+      toast("请先选择保存到的周度小版本", "error", 4200);
+      return;
+    }
+    const targetWeek = pointsState.weekCycles.find(
+      (week) => week.id === pointsState.cycleId
+    );
+    const targetDate = targetWeek?.period_end || null;
+    const sameSmallVersion =
+      targetDate &&
+      pointsState.currentSmallVersion?.version_date === targetDate;
+    const existingSmall = (detail.small_versions || []).find(
+      (small) => small.version_date === targetDate
+    );
+    if (
+      existingSmall &&
+      pointsState.currentSmallVersion?.id !== existingSmall.id
+    ) {
+      toast(
+        "该周已有小版本，请先在下方小版本列表打开后再修改，避免覆盖已有数据",
+        "error",
+        6000
+      );
+      return;
+    }
     pointsState.saving = true;
     updatePointsControls();
     setLoading(true);
@@ -4510,10 +6029,13 @@
               is_manual: Boolean(entry.is_manual),
               current_points: Number(entry.current_points || 0),
             })),
-            base_date:
-              pointsState.currentSmallVersion?.version_date || null,
-            base_revision:
-              pointsState.currentSmallVersion?.revision ?? null,
+            cycle_id: pointsState.cycleId,
+            base_date: sameSmallVersion
+              ? pointsState.currentSmallVersion.version_date
+              : null,
+            base_revision: sameSmallVersion
+              ? pointsState.currentSmallVersion.revision
+              : null,
           }),
         }
       );
@@ -5509,7 +7031,11 @@
     });
 
     els.uploadTrigger.addEventListener("click", () => {
-      els.fileInput.click();
+      if (state.module === "center") {
+        els.centerPipeline.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+      openUploadWizard(state.module);
     });
 
     els.fileInput.addEventListener("change", () => {
@@ -5535,7 +7061,11 @@
     }
 
     els.uploadTrigger.addEventListener("drop", (event) => {
-      handleFileSelected(event.dataTransfer?.files?.[0]);
+      const file = event.dataTransfer?.files?.[0];
+      if (state.module === "center") {
+        return;
+      }
+      openUploadWizard(state.module, file);
     });
 
     window.addEventListener("dragover", (event) => event.preventDefault());
@@ -5620,6 +7150,64 @@
     });
     els.monthConfirm.addEventListener("click", confirmMonthUpload);
 
+    els.centerNewMonth.addEventListener("click", () =>
+      openCycleModal("month")
+    );
+    els.centerNewWeek.addEventListener("click", () =>
+      openCycleModal("week")
+    );
+    els.centerMonthSelect.addEventListener("change", () => {
+      loadCenter(Number(els.centerMonthSelect.value) || null, null);
+    });
+    els.centerWeekSelect.addEventListener("change", () => {
+      loadCenter(
+        Number(els.centerMonthSelect.value) || null,
+        Number(els.centerWeekSelect.value) || null
+      );
+    });
+    els.centerDeleteWeek.addEventListener("click", () => {
+      const week = centerState.overview?.week_cycle;
+      if (week) {
+        askDeleteCenterCycle(week);
+      }
+    });
+
+    els.cycleCancel.addEventListener("click", closeCycleModal);
+    els.cycleOverlay.addEventListener("click", (event) => {
+      if (event.target === els.cycleOverlay) {
+        closeCycleModal();
+      }
+    });
+    els.cycleConfirm.addEventListener("click", confirmCycle);
+    els.cycleStart.addEventListener("change", () => {
+      if (els.cycleStart.value) {
+        els.cycleEnd.value = addDays(els.cycleStart.value, 6);
+      }
+    });
+
+    els.wizardCancel.addEventListener("click", closeUploadWizard);
+    els.wizardOverlay.addEventListener("click", (event) => {
+      if (event.target === els.wizardOverlay) {
+        closeUploadWizard();
+      }
+    });
+    els.wizardConfirm.addEventListener("click", submitWizardUpload);
+    els.wizardFile.addEventListener("change", () => {
+      const file = els.wizardFile.files?.[0] || null;
+      wizardState.file = file;
+      els.wizardFileName.textContent = file ? file.name : "点击选择文件";
+      updateWizardConfirm();
+    });
+    els.wizardMonth.addEventListener("change", () => {
+      fillWizardWeeks();
+      renderWizardExtra();
+      refreshWizardDeps();
+    });
+    els.wizardWeek.addEventListener("change", () => {
+      renderWizardExtra();
+      refreshWizardDeps();
+    });
+
     els.pointRangeSave.addEventListener("click", askSavePointRanges);
     els.pointRangeReset.addEventListener("click", resetPointRanges);
     els.pointRangeAdd.addEventListener("click", addPointRange);
@@ -5638,6 +7226,28 @@
         pointsState.filters.search = els.pointsSearch.value.trim();
         pointsFiltersChanged();
       }, 260);
+    });
+
+    els.pointsCycleSelect.addEventListener("change", () => {
+      const week = pointsState.weekCycles.find(
+        (item) => String(item.id) === els.pointsCycleSelect.value
+      );
+      if (!week) {
+        return;
+      }
+      if (pointsState.dirty) {
+        const previous = pointsState.cycleId;
+        els.pointsCycleSelect.value = previous ? String(previous) : "";
+        openConfirm({
+          title: "切换保存周期？",
+          text: "当前本期积分有未保存的修改，切换周期将丢失这些修改。",
+          confirmLabel: "切换周期",
+          danger: true,
+          action: () => switchPointsCycle(week),
+        });
+        return;
+      }
+      switchPointsCycle(week);
     });
 
     els.pointsInversionFilter.addEventListener("change", () => {
@@ -5842,11 +7452,7 @@
   async function init() {
     state.filters = defaultFilters();
     bindEvents();
-    updateModuleUI();
-    renderTableHead();
-    renderFilterOptions(null);
-    clearView();
-    await loadVersions();
+    await activateCenter();
   }
 
   init();

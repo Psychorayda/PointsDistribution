@@ -379,7 +379,9 @@ class ProductPointStorage:
         data["price_version_deleted"] = data.get("price_version_id") is None
         return data
 
-    def get_version_detail(self, version_id: int) -> dict[str, Any]:
+    def get_version_detail(
+        self, version_id: int, base_date: str | None = None
+    ) -> dict[str, Any]:
         version = self.get_version(version_id)
         small_versions = self._small_versions(version_id)
         with self._connection() as connection:
@@ -387,10 +389,10 @@ class ProductPointStorage:
                 "SELECT MAX(version_key) AS key FROM product_point_versions"
             ).fetchone()["key"]
         is_latest = str(version["version_key"]) == str(latest_key or "")
-        today = date.today().isoformat()
+        today = base_date or date.today().isoformat()
 
         if is_latest:
-            today_small = next(
+            target_small = next(
                 (
                     item
                     for item in small_versions
@@ -398,10 +400,14 @@ class ProductPointStorage:
                 ),
                 None,
             )
-            if today_small is not None:
-                mode = "today"
-                current_small = today_small
-                entries = self._entries_for_small(int(today_small["id"]))
+            if target_small is not None:
+                mode = (
+                    "today"
+                    if today == date.today().isoformat()
+                    else "saved"
+                )
+                current_small = target_small
+                entries = self._entries_for_small(int(target_small["id"]))
             else:
                 mode = "draft"
                 current_small = None
@@ -614,6 +620,7 @@ class ProductPointStorage:
         *,
         base_date: str | None = None,
         base_revision: int | None = None,
+        version_date: str | None = None,
     ) -> dict[str, Any]:
         version = self.get_version(version_id)
         with self._connection() as connection:
@@ -623,8 +630,8 @@ class ProductPointStorage:
         if str(version["version_key"]) != str(latest_key or ""):
             raise ProductPointError("历史大版本只读，不能保存")
 
-        today = date.today().isoformat()
-        if base_date and base_date != today:
+        today = version_date or date.today().isoformat()
+        if version_date is None and base_date and base_date != today:
             raise ProductPointConflictError(
                 "系统日期已变化，请刷新后重新填写本期积分"
             )
@@ -715,7 +722,25 @@ class ProductPointStorage:
                 (version_id, version_id),
             )
 
-        return self.get_version_detail(version_id)
+        detail = self.get_version_detail(version_id)
+        saved = next(
+            (
+                item
+                for item in detail["small_versions"]
+                if int(item["id"]) == small_version_id
+            ),
+            None,
+        )
+        if saved is not None:
+            detail["current_small_version"] = saved
+            detail["mode"] = (
+                "today" if today == date.today().isoformat() else "saved"
+            )
+            detail["entries"] = self._entries_for_small(small_version_id)
+            detail["summary"] = self._summarize(
+                version, detail["entries"], len(detail["small_versions"])
+            )
+        return detail
 
     def _entry_values(
         self,
@@ -913,6 +938,36 @@ class ProductPointStorage:
             )
             if cursor.rowcount == 0:
                 raise NotFoundError(f"商品积分版本 {version_id} 不存在")
+
+    def delete_small_version(self, small_version_id: int) -> None:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT version_id FROM product_point_small_versions
+                WHERE id = ?
+                """,
+                (small_version_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(
+                    f"商品积分小版本 {small_version_id} 不存在"
+                )
+            version_id = int(row["version_id"])
+            connection.execute(
+                "DELETE FROM product_point_small_versions WHERE id = ?",
+                (small_version_id,),
+            )
+            connection.execute(
+                """
+                UPDATE product_point_versions
+                SET small_version_count = (
+                    SELECT COUNT(*) FROM product_point_small_versions
+                    WHERE version_id = ?
+                )
+                WHERE id = ?
+                """,
+                (version_id, version_id),
+            )
 
     # ---------- helpers ----------
 
