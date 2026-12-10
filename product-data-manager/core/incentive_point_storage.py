@@ -1,0 +1,947 @@
+from __future__ import annotations
+
+import os
+import sqlite3
+from contextlib import contextmanager
+from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
+from typing import Any, Iterator
+
+from .product_point_storage import PRICE_CLASS_GROUP
+from .storage import DEFAULT_DB_PATH, NotFoundError, _now
+
+SUBSIDY_RATE = Decimal("1.05")
+
+
+class IncentivePointError(Exception):
+    """激励商品积分操作校验失败。"""
+
+
+class IncentivePointConflictError(Exception):
+    """激励商品积分小版本已被其他页面更新。"""
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS incentive_point_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS incentive_point_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    nurture_version_id INTEGER NOT NULL UNIQUE,
+    version_key TEXT NOT NULL UNIQUE,
+    price_version_id INTEGER,
+    price_version_key TEXT NOT NULL DEFAULT '',
+    source_filename TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    item_count INTEGER NOT NULL DEFAULT 0,
+    small_version_count INTEGER NOT NULL DEFAULT 0,
+    subsidy_rate REAL NOT NULL DEFAULT 1.05,
+    FOREIGN KEY (nurture_version_id) REFERENCES product_point_versions(id)
+        ON DELETE CASCADE,
+    FOREIGN KEY (price_version_id) REFERENCES price_versions(id)
+        ON DELETE SET NULL
+);
+
+CREATE TABLE IF NOT EXISTS incentive_point_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    price_record_id INTEGER,
+    row_no INTEGER NOT NULL,
+    barcode TEXT NOT NULL DEFAULT '',
+    name TEXT NOT NULL DEFAULT '',
+    manufacturer TEXT NOT NULL DEFAULT '',
+    price_class TEXT NOT NULL DEFAULT '',
+    price_subclass TEXT NOT NULL DEFAULT '',
+    wholesale_price REAL,
+    market_circulation_price REAL,
+    spread REAL,
+    spread_points INTEGER NOT NULL DEFAULT 0,
+    estimated_points INTEGER NOT NULL DEFAULT 0,
+    price_review_status TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY (version_id) REFERENCES incentive_point_versions(id)
+        ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_incentive_point_items_version
+    ON incentive_point_items(version_id);
+
+CREATE TABLE IF NOT EXISTS incentive_point_small_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER NOT NULL,
+    nurture_small_version_id INTEGER NOT NULL UNIQUE,
+    version_date TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (version_id) REFERENCES incentive_point_versions(id)
+        ON DELETE CASCADE,
+    FOREIGN KEY (nurture_small_version_id)
+        REFERENCES product_point_small_versions(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_incentive_point_small_version_big
+    ON incentive_point_small_versions(version_id);
+
+CREATE TABLE IF NOT EXISTS incentive_point_entries (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    small_version_id INTEGER NOT NULL,
+    item_id INTEGER NOT NULL,
+    is_enabled INTEGER NOT NULL DEFAULT 0,
+    is_manual INTEGER NOT NULL DEFAULT 0,
+    previous_points INTEGER NOT NULL DEFAULT 0,
+    estimated_points INTEGER NOT NULL DEFAULT 0,
+    current_points INTEGER NOT NULL DEFAULT 0,
+    FOREIGN KEY (small_version_id)
+        REFERENCES incentive_point_small_versions(id) ON DELETE CASCADE,
+    FOREIGN KEY (item_id) REFERENCES incentive_point_items(id)
+        ON DELETE CASCADE,
+    UNIQUE (small_version_id, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_incentive_point_entries_small
+    ON incentive_point_entries(small_version_id);
+"""
+
+
+def _round_half_up(value: Decimal) -> int:
+    return int(value.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+
+def _decimal(value: Any) -> Decimal | None:
+    if value is None or value == "":
+        return None
+    try:
+        return Decimal(str(value))
+    except (ArithmeticError, ValueError):
+        return None
+
+
+class IncentivePointStorage:
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        configured = db_path or os.environ.get("PDM_DB") or DEFAULT_DB_PATH
+        self.db_path = Path(configured)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.db_path, timeout=10)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+
+    @contextmanager
+    def _connection(self) -> Iterator[sqlite3.Connection]:
+        connection = self._connect()
+        try:
+            with connection:
+                yield connection
+        finally:
+            connection.close()
+
+    def _init_schema(self) -> None:
+        with self._connection() as connection:
+            connection.executescript(_SCHEMA)
+            connection.execute(
+                """
+                INSERT INTO incentive_point_settings (id, enabled_at)
+                SELECT 1, ? WHERE NOT EXISTS (
+                    SELECT 1 FROM incentive_point_settings WHERE id = 1
+                )
+                """,
+                (_now(),),
+            )
+
+    # ---------- generation ----------
+
+    def ensure_for_nurture_small_version(
+        self,
+        nurture_small_version_id: int,
+        *,
+        strict: bool = False,
+    ) -> dict[str, Any] | None:
+        with self._connection() as connection:
+            nurture = self._nurture_small(connection, nurture_small_version_id)
+            enabled_at = connection.execute(
+                "SELECT enabled_at FROM incentive_point_settings WHERE id = 1"
+            ).fetchone()["enabled_at"]
+            if str(nurture["created_at"]) < str(enabled_at):
+                if strict:
+                    raise IncentivePointError(
+                        "该培育期早于激励功能上线，不会自动生成激励商品积分"
+                    )
+                return None
+
+            version_id = self._ensure_version(connection, nurture)
+            self._ensure_period(connection, version_id, nurture)
+
+        return self.get_detail(int(nurture["version_id"]))
+
+    def ensure_latest(self, nurture_version_id: int) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT id FROM product_point_small_versions
+                WHERE version_id = ?
+                ORDER BY version_date DESC, revision DESC, id DESC
+                LIMIT 1
+                """,
+                (nurture_version_id,),
+            ).fetchone()
+        if row is None:
+            raise IncentivePointError(
+                "当前培育大版本还没有小版本，无法生成激励商品积分"
+            )
+        detail = self.ensure_for_nurture_small_version(
+            int(row["id"]), strict=True
+        )
+        if detail is None:
+            raise IncentivePointError("激励商品积分未能生成")
+        return detail
+
+    def _nurture_small(
+        self, connection: sqlite3.Connection, small_version_id: int
+    ) -> dict[str, Any]:
+        row = connection.execute(
+            """
+            SELECT s.id, s.version_id, s.version_date, s.revision,
+                   s.created_at, v.version_key, v.price_version_id,
+                   v.price_version_key, v.source_filename
+            FROM product_point_small_versions s
+            JOIN product_point_versions v ON v.id = s.version_id
+            WHERE s.id = ?
+            """,
+            (small_version_id,),
+        ).fetchone()
+        if row is None:
+            raise NotFoundError(f"培育小版本 {small_version_id} 不存在")
+        return dict(row)
+
+    def _ensure_version(
+        self,
+        connection: sqlite3.Connection,
+        nurture: dict[str, Any],
+    ) -> int:
+        existing = connection.execute(
+            "SELECT * FROM incentive_point_versions WHERE nurture_version_id = ?",
+            (nurture["version_id"],),
+        ).fetchone()
+
+        if existing is None:
+            price_version_id = nurture["price_version_id"]
+            if price_version_id is None:
+                raise IncentivePointError(
+                    "来源价格版本已删除，无法生成激励商品积分"
+                )
+            items = self._build_items(connection, int(price_version_id))
+            cursor = connection.execute(
+                """
+                INSERT INTO incentive_point_versions (
+                    nurture_version_id, version_key, price_version_id,
+                    price_version_key, source_filename, created_at,
+                    item_count, small_version_count, subsidy_rate
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (
+                    nurture["version_id"],
+                    nurture["version_key"],
+                    price_version_id,
+                    nurture["price_version_key"],
+                    nurture["source_filename"],
+                    _now(),
+                    len(items),
+                    float(SUBSIDY_RATE),
+                ),
+            )
+            version_id = int(cursor.lastrowid)
+            self._insert_items(connection, version_id, items)
+            return version_id
+
+        version_id = int(existing["id"])
+        small_count = connection.execute(
+            """
+            SELECT COUNT(*) AS total
+            FROM incentive_point_small_versions
+            WHERE version_id = ?
+            """,
+            (version_id,),
+        ).fetchone()["total"]
+        connection.execute(
+            """
+            UPDATE incentive_point_versions
+            SET price_version_id = ?, price_version_key = ?,
+                source_filename = ?
+            WHERE id = ?
+            """,
+            (
+                nurture["price_version_id"],
+                nurture["price_version_key"],
+                nurture["source_filename"],
+                version_id,
+            ),
+        )
+        if small_count == 0 and nurture["price_version_id"] is not None:
+            items = self._build_items(
+                connection, int(nurture["price_version_id"])
+            )
+            connection.execute(
+                "DELETE FROM incentive_point_items WHERE version_id = ?",
+                (version_id,),
+            )
+            self._insert_items(connection, version_id, items)
+            connection.execute(
+                "UPDATE incentive_point_versions SET item_count = ? WHERE id = ?",
+                (len(items), version_id),
+            )
+        return version_id
+
+    def _build_items(
+        self, connection: sqlite3.Connection, price_version_id: int
+    ) -> list[dict[str, Any]]:
+        rows = connection.execute(
+            """
+            SELECT id, row_no, manufacturer, name, barcode, price_class,
+                   wholesale_price, market_circulation_price, review_status
+            FROM price_records
+            WHERE version_id = ?
+              AND wholesale_price IS NOT NULL
+              AND market_circulation_price IS NOT NULL
+            ORDER BY row_no ASC, id ASC
+            """,
+            (price_version_id,),
+        ).fetchall()
+
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            wholesale = _decimal(row["wholesale_price"])
+            circulation = _decimal(row["market_circulation_price"])
+            if wholesale is None or circulation is None:
+                continue
+            spread = (circulation - wholesale).quantize(Decimal("0.01"))
+            if spread <= 0:
+                continue
+            spread_points = _round_half_up(spread)
+            estimated_points = _round_half_up(
+                Decimal(spread_points) * SUBSIDY_RATE
+            )
+            subclass = str(row["price_class"] or "").strip()
+            items.append(
+                {
+                    "seq": len(items) + 1,
+                    "price_record_id": row["id"],
+                    "row_no": int(row["row_no"]),
+                    "barcode": str(row["barcode"] or "").strip(),
+                    "name": str(row["name"] or "").strip(),
+                    "manufacturer": str(
+                        row["manufacturer"] or ""
+                    ).strip(),
+                    "price_class": PRICE_CLASS_GROUP.get(subclass, ""),
+                    "price_subclass": subclass,
+                    "wholesale_price": float(wholesale),
+                    "market_circulation_price": float(circulation),
+                    "spread": float(spread),
+                    "spread_points": spread_points,
+                    "estimated_points": estimated_points,
+                    "price_review_status": str(
+                        row["review_status"] or ""
+                    ),
+                }
+            )
+        return items
+
+    def _insert_items(
+        self,
+        connection: sqlite3.Connection,
+        version_id: int,
+        items: list[dict[str, Any]],
+    ) -> None:
+        connection.executemany(
+            """
+            INSERT INTO incentive_point_items (
+                version_id, seq, price_record_id, row_no, barcode, name,
+                manufacturer, price_class, price_subclass,
+                wholesale_price, market_circulation_price, spread,
+                spread_points, estimated_points, price_review_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            [
+                (
+                    version_id,
+                    item["seq"],
+                    item["price_record_id"],
+                    item["row_no"],
+                    item["barcode"],
+                    item["name"],
+                    item["manufacturer"],
+                    item["price_class"],
+                    item["price_subclass"],
+                    item["wholesale_price"],
+                    item["market_circulation_price"],
+                    item["spread"],
+                    item["spread_points"],
+                    item["estimated_points"],
+                    item["price_review_status"],
+                )
+                for item in items
+            ],
+        )
+
+    def _ensure_period(
+        self,
+        connection: sqlite3.Connection,
+        version_id: int,
+        nurture: dict[str, Any],
+    ) -> int:
+        existing = connection.execute(
+            """
+            SELECT id FROM incentive_point_small_versions
+            WHERE nurture_small_version_id = ?
+            """,
+            (nurture["id"],),
+        ).fetchone()
+        if existing is not None:
+            return int(existing["id"])
+
+        previous_id = self._previous_period(
+            connection,
+            str(nurture["version_key"]),
+            str(nurture["version_date"]),
+        )
+        previous_entries = (
+            self._entries_for_period(connection, previous_id)
+            if previous_id is not None
+            else []
+        )
+        cursor = connection.execute(
+            """
+            INSERT INTO incentive_point_small_versions (
+                version_id, nurture_small_version_id, version_date,
+                revision, created_at, updated_at
+            ) VALUES (?, ?, ?, 1, ?, ?)
+            """,
+            (
+                version_id,
+                nurture["id"],
+                nurture["version_date"],
+                _now(),
+                _now(),
+            ),
+        )
+        period_id = int(cursor.lastrowid)
+        self._insert_entries(
+            connection, period_id, version_id, previous_entries
+        )
+        connection.execute(
+            """
+            UPDATE incentive_point_versions
+            SET small_version_count = (
+                SELECT COUNT(*) FROM incentive_point_small_versions
+                WHERE version_id = ?
+            )
+            WHERE id = ?
+            """,
+            (version_id, version_id),
+        )
+        return period_id
+
+    def _previous_period(
+        self,
+        connection: sqlite3.Connection,
+        version_key: str,
+        version_date: str,
+    ) -> int | None:
+        row = connection.execute(
+            """
+            SELECT s.id
+            FROM incentive_point_small_versions s
+            JOIN incentive_point_versions v ON v.id = s.version_id
+            WHERE v.version_key < ?
+               OR (v.version_key = ? AND s.version_date < ?)
+            ORDER BY v.version_key DESC, s.version_date DESC,
+                     s.revision DESC, s.id DESC
+            LIMIT 1
+            """,
+            (version_key, version_key, version_date),
+        ).fetchone()
+        return int(row["id"]) if row is not None else None
+
+    def _insert_entries(
+        self,
+        connection: sqlite3.Connection,
+        period_id: int,
+        version_id: int,
+        previous_entries: list[dict[str, Any]],
+    ) -> None:
+        item_rows = connection.execute(
+            """
+            SELECT * FROM incentive_point_items
+            WHERE version_id = ?
+            ORDER BY seq ASC, id ASC
+            """,
+            (version_id,),
+        ).fetchall()
+
+        previous_by_name = {
+            (entry["barcode"], entry["name"]): entry
+            for entry in previous_entries
+        }
+        barcode_counts: dict[str, int] = {}
+        previous_by_barcode: dict[str, dict[str, Any]] = {}
+        for entry in previous_entries:
+            barcode_counts[entry["barcode"]] = (
+                barcode_counts.get(entry["barcode"], 0) + 1
+            )
+            previous_by_barcode[entry["barcode"]] = entry
+
+        values = []
+        for item in item_rows:
+            previous = previous_by_name.get(
+                (item["barcode"], item["name"])
+            )
+            if previous is None and barcode_counts.get(item["barcode"]) == 1:
+                previous = previous_by_barcode.get(item["barcode"])
+            is_enabled = (
+                bool(previous["is_enabled"]) if previous else False
+            )
+            is_manual = bool(previous["is_manual"]) if previous else False
+            previous_points = (
+                int(previous["current_points"]) if previous else 0
+            )
+            estimated = int(item["estimated_points"])
+            current = (
+                previous_points
+                if is_manual and previous is not None
+                else estimated
+            )
+            values.append(
+                (
+                    period_id,
+                    int(item["id"]),
+                    1 if is_enabled else 0,
+                    1 if is_manual else 0,
+                    previous_points,
+                    estimated,
+                    current,
+                )
+            )
+        if values:
+            connection.executemany(
+                """
+                INSERT INTO incentive_point_entries (
+                    small_version_id, item_id, is_enabled, is_manual,
+                    previous_points, estimated_points, current_points
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                values,
+            )
+
+    # ---------- detail ----------
+
+    def get_detail(self, nurture_version_id: int) -> dict[str, Any]:
+        with self._connection() as connection:
+            nurture_version = connection.execute(
+                """
+                SELECT id, version_key, price_version_id,
+                       price_version_key, source_filename, created_at
+                FROM product_point_versions WHERE id = ?
+                """,
+                (nurture_version_id,),
+            ).fetchone()
+            if nurture_version is None:
+                raise NotFoundError(
+                    f"商品积分版本 {nurture_version_id} 不存在"
+                )
+            max_key = connection.execute(
+                "SELECT MAX(version_key) AS key FROM product_point_versions"
+            ).fetchone()["key"]
+            is_latest_big = str(nurture_version["version_key"]) == str(
+                max_key or ""
+            )
+            latest_nurture_small = connection.execute(
+                """
+                SELECT id, version_date, revision, created_at
+                FROM product_point_small_versions
+                WHERE version_id = ?
+                ORDER BY version_date DESC, revision DESC, id DESC
+                LIMIT 1
+                """,
+                (nurture_version_id,),
+            ).fetchone()
+            incentive_version = connection.execute(
+                "SELECT * FROM incentive_point_versions WHERE nurture_version_id = ?",
+                (nurture_version_id,),
+            ).fetchone()
+
+            if incentive_version is None:
+                enabled_at = connection.execute(
+                    "SELECT enabled_at FROM incentive_point_settings WHERE id = 1"
+                ).fetchone()["enabled_at"]
+                can_retry = bool(
+                    is_latest_big
+                    and latest_nurture_small is not None
+                    and str(latest_nurture_small["created_at"]) >= str(enabled_at)
+                )
+                return {
+                    "has_version": False,
+                    "nurture_version": dict(nurture_version),
+                    "incentive_version": None,
+                    "is_latest_big": is_latest_big,
+                    "current_period": None,
+                    "periods": [],
+                    "entries": [],
+                    "summary": self._empty_summary(),
+                    "editable": False,
+                    "can_retry": can_retry,
+                    "message": (
+                        "暂无激励期。激励期只会在新的培育小版本保存后生成。"
+                    ),
+                }
+
+            periods = self._periods(
+                connection, int(incentive_version["id"])
+            )
+            latest_period = None
+            if latest_nurture_small is not None:
+                latest_period = next(
+                    (
+                        period
+                        for period in periods
+                        if period["nurture_small_version_id"]
+                        == latest_nurture_small["id"]
+                    ),
+                    None,
+                )
+
+            current_period = latest_period or (
+                periods[0] if periods else None
+            )
+            entries = (
+                self._entries_for_period(
+                    connection, int(current_period["id"])
+                )
+                if current_period is not None
+                else []
+            )
+            editable = bool(is_latest_big and latest_period is not None)
+            enabled_at = connection.execute(
+                "SELECT enabled_at FROM incentive_point_settings WHERE id = 1"
+            ).fetchone()["enabled_at"]
+            can_retry = bool(
+                is_latest_big
+                and latest_nurture_small is not None
+                and latest_period is None
+                and str(latest_nurture_small["created_at"]) >= str(enabled_at)
+            )
+            message = ""
+            if latest_period is None and current_period is not None:
+                message = (
+                    "最新培育期尚未生成激励期，当前显示的是上一激励期，只读。"
+                )
+            elif current_period is None:
+                message = "暂无激励期。"
+
+            return {
+                "has_version": True,
+                "nurture_version": dict(nurture_version),
+                "incentive_version": dict(incentive_version),
+                "is_latest_big": is_latest_big,
+                "current_period": current_period,
+                "periods": periods,
+                "entries": entries,
+                "summary": self._summarize(
+                    incentive_version, entries, len(periods)
+                ),
+                "editable": editable,
+                "can_retry": can_retry,
+                "message": message,
+            }
+
+    def get_period(self, period_id: int) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT s.*, v.version_key, v.price_version_key,
+                       v.source_filename, v.item_count,
+                       v.nurture_version_id,
+                       n.version_key AS nurture_version_key
+                FROM incentive_point_small_versions s
+                JOIN incentive_point_versions v ON v.id = s.version_id
+                JOIN product_point_versions n
+                    ON n.id = v.nurture_version_id
+                WHERE s.id = ?
+                """,
+                (period_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"激励期 {period_id} 不存在")
+            periods = self._periods(connection, int(row["version_id"]))
+            entries = self._entries_for_period(connection, period_id)
+            incentive_version = connection.execute(
+                "SELECT * FROM incentive_point_versions WHERE id = ?",
+                (row["version_id"],),
+            ).fetchone()
+            nurture_version = connection.execute(
+                "SELECT id, version_key, price_version_id, price_version_key, source_filename, created_at "
+                "FROM product_point_versions WHERE id = ?",
+                (row["nurture_version_id"],),
+            ).fetchone()
+
+        return {
+            "period": dict(row),
+            "incentive_version": dict(incentive_version),
+            "nurture_version": dict(nurture_version),
+            "periods": periods,
+            "entries": entries,
+            "summary": self._summarize(
+                incentive_version, entries, len(periods)
+            ),
+            "editable": False,
+        }
+
+    # ---------- save ----------
+
+    def save_period(
+        self,
+        period_id: int,
+        entries_payload: list[dict[str, Any]],
+        *,
+        base_revision: int | None = None,
+    ) -> dict[str, Any]:
+        with self._connection() as connection:
+            period = connection.execute(
+                """
+                SELECT s.*, v.nurture_version_id, v.id AS version_id,
+                       v.version_key
+                FROM incentive_point_small_versions s
+                JOIN incentive_point_versions v ON v.id = s.version_id
+                WHERE s.id = ?
+                """,
+                (period_id,),
+            ).fetchone()
+            if period is None:
+                raise NotFoundError(f"激励期 {period_id} 不存在")
+            if (
+                base_revision is not None
+                and int(base_revision) != int(period["revision"])
+            ):
+                raise IncentivePointConflictError(
+                    "激励期已被其他页面更新，请刷新后重试"
+                )
+
+            max_key = connection.execute(
+                "SELECT MAX(version_key) AS key FROM product_point_versions"
+            ).fetchone()["key"]
+            latest_nurture = connection.execute(
+                """
+                SELECT id FROM product_point_small_versions
+                WHERE version_id = ?
+                ORDER BY version_date DESC, revision DESC, id DESC
+                LIMIT 1
+                """,
+                (period["nurture_version_id"],),
+            ).fetchone()
+            if (
+                str(period["version_key"]) != str(max_key or "")
+                or latest_nurture is None
+                or int(period["nurture_small_version_id"])
+                != int(latest_nurture["id"])
+            ):
+                raise IncentivePointError(
+                    "历史激励期只读，只有最新培育期对应的激励期可以保存"
+                )
+
+            item_rows = connection.execute(
+                """
+                SELECT * FROM incentive_point_items
+                WHERE version_id = ?
+                """,
+                (period["version_id"],),
+            ).fetchall()
+            item_ids = {int(row["id"]) for row in item_rows}
+            payload = {
+                int(item["item_id"]): item for item in entries_payload
+            }
+            if set(payload) - item_ids:
+                raise IncentivePointError("提交的商品不属于当前激励大版本")
+
+            existing = {
+                int(row["item_id"]): row
+                for row in connection.execute(
+                    """
+                    SELECT * FROM incentive_point_entries
+                    WHERE small_version_id = ?
+                    """,
+                    (period_id,),
+                ).fetchall()
+            }
+            for item in item_rows:
+                item_id = int(item["id"])
+                old = existing.get(item_id)
+                submission = payload.get(item_id)
+                if submission is None:
+                    continue
+                is_enabled = 1 if submission.get("is_enabled") else 0
+                is_manual = 1 if submission.get("is_manual") else 0
+                estimated = int(item["estimated_points"])
+                if is_manual:
+                    current = int(
+                        submission.get("current_points") or 0
+                    )
+                    if current < 0:
+                        raise IncentivePointError(
+                            "本期积分不能为负数"
+                        )
+                else:
+                    current = estimated
+                if old is None:
+                    connection.execute(
+                        """
+                        INSERT INTO incentive_point_entries (
+                            small_version_id, item_id, is_enabled,
+                            is_manual, previous_points,
+                            estimated_points, current_points
+                        ) VALUES (?, ?, ?, ?, 0, ?, ?)
+                        """,
+                        (
+                            period_id,
+                            item_id,
+                            is_enabled,
+                            is_manual,
+                            estimated,
+                            current,
+                        ),
+                    )
+                else:
+                    connection.execute(
+                        """
+                        UPDATE incentive_point_entries
+                        SET is_enabled = ?, is_manual = ?,
+                            estimated_points = ?, current_points = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            is_enabled,
+                            is_manual,
+                            estimated,
+                            current,
+                            int(old["id"]),
+                        ),
+                    )
+
+            connection.execute(
+                """
+                UPDATE incentive_point_small_versions
+                SET revision = revision + 1, updated_at = ?
+                WHERE id = ?
+                """,
+                (_now(), period_id),
+            )
+            nurture_version_id = int(period["nurture_version_id"])
+
+        return self.get_detail(nurture_version_id)
+
+    # ---------- export ----------
+
+    def get_export_data(self, period_id: int) -> dict[str, Any]:
+        data = self.get_period(period_id)
+        return {
+            "period": data["period"],
+            "version": data["incentive_version"],
+            "entries": data["entries"],
+        }
+
+    # ---------- helpers ----------
+
+    def _periods(
+        self, connection: sqlite3.Connection, version_id: int
+    ) -> list[dict[str, Any]]:
+        rows = connection.execute(
+            """
+            SELECT s.*,
+                COALESCE(COUNT(e.id), 0) AS entry_count,
+                COALESCE(SUM(CASE WHEN e.is_enabled = 1 THEN 1 ELSE 0 END), 0)
+                    AS enabled_count,
+                COALESCE(SUM(CASE WHEN e.is_enabled = 1
+                    THEN e.previous_points ELSE 0 END), 0)
+                    AS enabled_previous_total,
+                COALESCE(SUM(CASE WHEN e.is_enabled = 1
+                    THEN e.estimated_points ELSE 0 END), 0)
+                    AS enabled_estimated_total,
+                COALESCE(SUM(CASE WHEN e.is_enabled = 1
+                    THEN e.current_points ELSE 0 END), 0)
+                    AS enabled_current_total
+            FROM incentive_point_small_versions s
+            LEFT JOIN incentive_point_entries e
+                ON e.small_version_id = s.id
+            WHERE s.version_id = ?
+            GROUP BY s.id
+            ORDER BY s.version_date DESC, s.revision DESC, s.id DESC
+            """,
+            (version_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def _entries_for_period(
+        self,
+        connection: sqlite3.Connection,
+        period_id: int,
+    ) -> list[dict[str, Any]]:
+        rows = connection.execute(
+            """
+            SELECT
+                e.id AS entry_id, e.item_id, e.small_version_id,
+                e.is_enabled, e.is_manual, e.previous_points,
+                e.estimated_points, e.current_points,
+                i.seq, i.price_record_id, i.row_no, i.barcode, i.name,
+                i.manufacturer, i.price_class, i.price_subclass,
+                i.wholesale_price, i.market_circulation_price, i.spread,
+                i.spread_points, i.price_review_status
+            FROM incentive_point_entries e
+            JOIN incentive_point_items i ON i.id = e.item_id
+            WHERE e.small_version_id = ?
+            ORDER BY i.seq ASC, i.id ASC
+            """,
+            (period_id,),
+        ).fetchall()
+        result = []
+        for row in rows:
+            data = dict(row)
+            data["is_enabled"] = bool(data["is_enabled"])
+            data["is_manual"] = bool(data["is_manual"])
+            result.append(data)
+        return result
+
+    def _empty_summary(self) -> dict[str, Any]:
+        return {
+            "item_count": 0,
+            "enabled_count": 0,
+            "enabled_spread_total": 0,
+            "enabled_estimated_total": 0,
+            "enabled_current_total": 0,
+            "period_count": 0,
+        }
+
+    def _summarize(
+        self,
+        version: sqlite3.Row,
+        entries: list[dict[str, Any]],
+        period_count: int,
+    ) -> dict[str, Any]:
+        enabled = [entry for entry in entries if entry["is_enabled"]]
+        return {
+            "item_count": len(entries)
+            or int(version["item_count"] or 0),
+            "enabled_count": len(enabled),
+            "enabled_spread_total": sum(
+                int(entry["spread_points"]) for entry in enabled
+            ),
+            "enabled_estimated_total": sum(
+                int(entry["estimated_points"]) for entry in enabled
+            ),
+            "enabled_current_total": sum(
+                int(entry["current_points"]) for entry in enabled
+            ),
+            "period_count": period_count,
+        }

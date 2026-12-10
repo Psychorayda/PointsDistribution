@@ -25,6 +25,12 @@ from core.customer_cleaner import clean_customer_file
 from core.customer_exporter import build_customer_export
 from core.customer_storage import CustomerStorage
 from core.exporter import build_export
+from core.incentive_point_exporter import build_incentive_point_export
+from core.incentive_point_storage import (
+    IncentivePointConflictError,
+    IncentivePointError,
+    IncentivePointStorage,
+)
 from core.inventory_cleaner import clean_inventory_file, normalize_snapshot_date
 from core.inventory_exporter import build_inventory_export
 from core.inventory_storage import InventoryStorage
@@ -67,6 +73,7 @@ archive_store = ArchiveStorage(store.db_path)
 inventory_store = InventoryStorage(store.db_path)
 price_store = PriceStorage(store.db_path)
 product_point_store = ProductPointStorage(store.db_path)
+incentive_point_store = IncentivePointStorage(store.db_path)
 point_range_store = PointRangeStorage(store.db_path)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -149,6 +156,18 @@ class ProductPointEntryPayload(BaseModel):
 class ProductPointSavePayload(BaseModel):
     entries: list[ProductPointEntryPayload]
     base_date: str | None = None
+    base_revision: int | None = None
+
+
+class IncentivePointEntryPayload(BaseModel):
+    item_id: int
+    is_enabled: bool = False
+    is_manual: bool = False
+    current_points: int = 0
+
+
+class IncentivePointSavePayload(BaseModel):
+    entries: list[IncentivePointEntryPayload]
     base_revision: int | None = None
 
 
@@ -928,12 +947,21 @@ def save_product_point_version(
     version_id: int, payload: ProductPointSavePayload
 ) -> dict:
     try:
-        return product_point_store.save_version(
+        result = product_point_store.save_version(
             version_id,
             [entry.model_dump() for entry in payload.entries],
             base_date=payload.base_date,
             base_revision=payload.base_revision,
         )
+        small = result.get("current_small_version")
+        if small:
+            try:
+                incentive_point_store.ensure_for_nurture_small_version(
+                    int(small["id"])
+                )
+            except Exception as exc:  # noqa: BLE001 - 培育已保存，激励生成失败需提示
+                result["incentive_error"] = str(exc)
+        return result
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ProductPointConflictError as exc:
@@ -977,6 +1005,81 @@ def export_product_point_version(
     headers = {
         "Content-Disposition": (
             "attachment; filename*=UTF-8''" + quote(filename + ".xlsx")
+        )
+    }
+    return Response(
+        content=content,
+        media_type=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        ),
+        headers=headers,
+    )
+
+
+@app.get("/api/product-points/versions/{version_id}/incentive")
+def get_incentive_point_detail(version_id: int) -> dict:
+    try:
+        return incentive_point_store.get_detail(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/product-points/versions/{version_id}/incentive/ensure")
+def ensure_incentive_point_period(version_id: int) -> dict:
+    try:
+        return incentive_point_store.ensure_latest(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except IncentivePointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/incentive-points/periods/{period_id}")
+def get_incentive_point_period(period_id: int) -> dict:
+    try:
+        return incentive_point_store.get_period(period_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/incentive-points/periods/{period_id}/save")
+def save_incentive_point_period(
+    period_id: int, payload: IncentivePointSavePayload
+) -> dict:
+    try:
+        return incentive_point_store.save_period(
+            period_id,
+            [entry.model_dump() for entry in payload.entries],
+            base_revision=payload.base_revision,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except IncentivePointConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IncentivePointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/incentive-points/periods/{period_id}/export")
+def export_incentive_point_period(period_id: int) -> Response:
+    try:
+        data = incentive_point_store.get_export_data(period_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    version = data["version"]
+    period = data["period"]
+    content = build_incentive_point_export(
+        version, period, data["entries"]
+    )
+    filename = (
+        f"激励商品积分_{version['version_key']}"
+        f"_{period['version_date']}.xlsx"
+    )
+    headers = {
+        "Content-Disposition": (
+            "attachment; filename*=UTF-8''" + quote(filename)
         )
     }
     return Response(
