@@ -61,12 +61,19 @@ from core.storage import (
     Storage,
     VersionExistsError,
 )
+from core.version_center_storage import (
+    CycleNotEmptyError,
+    VersionCenterError,
+    VersionCenterStorage,
+    VersionDependencyError,
+    VersionReferencedError,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
-app = FastAPI(title="商品、客户积分、客户档案、库存与价格数据管理", version="2.3.0")
+app = FastAPI(title="商品、客户积分、客户档案、库存与价格数据管理", version="3.0.0")
 store = Storage()
 customer_store = CustomerStorage(store.db_path)
 archive_store = ArchiveStorage(store.db_path)
@@ -75,6 +82,7 @@ price_store = PriceStorage(store.db_path)
 product_point_store = ProductPointStorage(store.db_path)
 incentive_point_store = IncentivePointStorage(store.db_path)
 point_range_store = PointRangeStorage(store.db_path)
+version_center_store = VersionCenterStorage(store.db_path)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -146,6 +154,23 @@ class PointRangePayload(BaseModel):
     base_revision: int | None = None
 
 
+class CyclePayload(BaseModel):
+    level: str
+    period_start: str | None = None
+    period_end: str | None = None
+    label: str | None = None
+    parent_id: int | None = None
+
+
+class UploadCheckPayload(BaseModel):
+    dataset: str
+    cycle_id: int
+
+
+class CyclePointRangePayload(BaseModel):
+    point_range_version_id: int | None = None
+
+
 class ProductPointEntryPayload(BaseModel):
     item_id: int
     is_enabled: bool = False
@@ -157,6 +182,7 @@ class ProductPointSavePayload(BaseModel):
     entries: list[ProductPointEntryPayload]
     base_date: str | None = None
     base_revision: int | None = None
+    cycle_id: int | None = None
 
 
 class IncentivePointEntryPayload(BaseModel):
@@ -181,8 +207,201 @@ def health() -> dict[str, str]:
     return {"status": "ok"}
 
 
+_DATASET_LABELS = {
+    "product": "商品信息",
+    "archive": "客户档案",
+    "price": "采集价格",
+    "product_point": "商品积分",
+    "inventory": "商品库存",
+    "customer": "客户积分",
+    "product_point_small": "商品积分小版本",
+}
+
+
+def _dependency_http_error(exc: VersionDependencyError) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "dependency",
+            "message": str(exc),
+            "missing": exc.missing,
+        },
+    )
+
+
+def _prepare_upload(dataset: str, cycle_id: int | None) -> int | None:
+    if cycle_id is None:
+        return None
+    try:
+        version_center_store.assert_upload_allowed(dataset, cycle_id)
+    except VersionDependencyError as exc:
+        raise _dependency_http_error(exc) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return cycle_id
+
+
+def _bind_version(
+    dataset: str, version_id: int, cycle_id: int | None
+) -> dict:
+    try:
+        if cycle_id is None:
+            version_center_store.resolve_cycle_for_version(dataset, version_id)
+        else:
+            version_center_store.attach_version(dataset, version_id, cycle_id)
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return version_center_store.get_version(dataset, version_id)
+
+
+def _delete_handler(dataset: str):
+    handlers = {
+        "product": store.delete_version,
+        "archive": archive_store.delete_version,
+        "price": price_store.delete_version,
+        "product_point": product_point_store.delete_version,
+        "inventory": inventory_store.delete_version,
+        "customer": customer_store.delete_version,
+        "product_point_small": product_point_store.delete_small_version,
+    }
+    handler = handlers.get(dataset)
+    if handler is None:
+        raise HTTPException(status_code=400, detail=f"未知的数据类型：{dataset}")
+    return handler
+
+
+def _guard_delete(dataset: str, version_id: int, force: bool) -> None:
+    references = version_center_store.version_references(dataset, version_id)
+    if references and not force:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "referenced",
+                "message": "该版本仍被下游版本引用，删除后下游将标记来源失效",
+                "references": references,
+            },
+        )
+
+
+def _delete_version(dataset: str, version_id: int, force: bool) -> None:
+    _guard_delete(dataset, version_id, force)
+    _delete_handler(dataset)(version_id)
+    version_center_store.on_version_deleted(dataset, version_id)
+
+
+@app.get("/api/version-center/cycles")
+def list_version_cycles(level: str = "") -> list[dict]:
+    return version_center_store.list_cycles(level or None)
+
+
+@app.post("/api/version-center/cycles")
+def create_version_cycle(payload: CyclePayload) -> dict:
+    try:
+        return version_center_store.create_cycle(
+            payload.level,
+            period_start=payload.period_start,
+            period_end=payload.period_end,
+            label=payload.label,
+            parent_id=payload.parent_id,
+        )
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/version-center/cycles/{cycle_id}")
+def delete_version_cycle(cycle_id: int) -> dict[str, str]:
+    try:
+        version_center_store.delete_cycle(cycle_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CycleNotEmptyError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "cycle_not_empty",
+                "message": str(exc),
+                "details": exc.details,
+            },
+        ) from exc
+    return {"status": "deleted"}
+
+
+@app.post("/api/version-center/cycles/{cycle_id}/point-range")
+def bind_cycle_point_range(
+    cycle_id: int, payload: CyclePointRangePayload
+) -> dict:
+    try:
+        return version_center_store.update_cycle_point_range(
+            cycle_id, payload.point_range_version_id
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/version-center/overview")
+def version_center_overview(
+    month_cycle_id: int | None = None,
+    week_cycle_id: int | None = None,
+) -> dict:
+    try:
+        return version_center_store.overview(month_cycle_id, week_cycle_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/version-center/tree/{month_cycle_id}")
+def version_center_tree(month_cycle_id: int) -> dict:
+    try:
+        return version_center_store.tree(month_cycle_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/version-center/upload-check")
+def version_center_upload_check(payload: UploadCheckPayload) -> dict:
+    try:
+        return version_center_store.check_upload(
+            payload.dataset, payload.cycle_id
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/version-center/nodes/{dataset}/{version_id}")
+def version_center_node(dataset: str, version_id: int) -> dict:
+    try:
+        return version_center_store.version_center_node(dataset, version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/version-center/versions/{dataset}/{version_id}")
+def delete_version_center_node(
+    dataset: str, version_id: int, force: bool = False
+) -> dict[str, str]:
+    try:
+        _delete_version(dataset, version_id, force)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "deleted"}
+
+
 @app.post("/api/upload")
-async def upload(file: UploadFile = File(...)) -> dict:
+async def upload(
+    file: UploadFile = File(...), cycle_id: int | None = Form(None)
+) -> dict:
     filename = Path(file.filename or "").name
     if not filename:
         raise HTTPException(status_code=400, detail="未获取到上传文件名")
@@ -203,6 +422,8 @@ async def upload(file: UploadFile = File(...)) -> dict:
             detail=f"版本 {version_key} 已存在，请勿重复上传",
         )
 
+    cycle_id = _prepare_upload("product", cycle_id)
+
     payload = await file.read()
     if len(payload) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
@@ -219,6 +440,7 @@ async def upload(file: UploadFile = File(...)) -> dict:
 
         result = clean_file(temp_path, filename)
         version = store.create_version(result)
+        version = _bind_version("product", int(version["id"]), cycle_id)
     except CleanError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except VersionExistsError as exc:
@@ -236,9 +458,9 @@ def list_versions() -> list[dict]:
 
 
 @app.delete("/api/versions/{version_id}")
-def delete_version(version_id: int) -> dict[str, str]:
+def delete_version(version_id: int, force: bool = False) -> dict[str, str]:
     try:
-        store.delete_version(version_id)
+        _delete_version("product", version_id, force)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "deleted"}
@@ -345,7 +567,9 @@ def list_customer_versions() -> list[dict]:
 
 
 @app.post("/api/customer/upload")
-async def upload_customer(file: UploadFile = File(...)) -> dict:
+async def upload_customer(
+    file: UploadFile = File(...), cycle_id: int | None = Form(None)
+) -> dict:
     filename = Path(file.filename or "").name
     if not filename:
         raise HTTPException(status_code=400, detail="未获取到上传文件名")
@@ -366,6 +590,8 @@ async def upload_customer(file: UploadFile = File(...)) -> dict:
             detail=f"客户积分版本 {version_key} 已存在，请勿重复上传",
         )
 
+    cycle_id = _prepare_upload("customer", cycle_id)
+
     payload = await file.read()
     if len(payload) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
@@ -382,6 +608,7 @@ async def upload_customer(file: UploadFile = File(...)) -> dict:
 
         result = clean_customer_file(temp_path, filename)
         version = customer_store.create_version(result)
+        version = _bind_version("customer", int(version["id"]), cycle_id)
     except CleanError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except VersionExistsError as exc:
@@ -394,9 +621,11 @@ async def upload_customer(file: UploadFile = File(...)) -> dict:
 
 
 @app.delete("/api/customer/versions/{version_id}")
-def delete_customer_version(version_id: int) -> dict[str, str]:
+def delete_customer_version(
+    version_id: int, force: bool = False
+) -> dict[str, str]:
     try:
-        customer_store.delete_version(version_id)
+        _delete_version("customer", version_id, force)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "deleted"}
@@ -479,7 +708,9 @@ def list_archive_versions() -> list[dict]:
 
 
 @app.post("/api/archive/upload")
-async def upload_archive(file: UploadFile = File(...)) -> dict:
+async def upload_archive(
+    file: UploadFile = File(...), cycle_id: int | None = Form(None)
+) -> dict:
     filename = Path(file.filename or "").name
     if not filename:
         raise HTTPException(status_code=400, detail="未获取到上传文件名")
@@ -500,6 +731,8 @@ async def upload_archive(file: UploadFile = File(...)) -> dict:
             detail=f"客户档案版本 {version_key} 已存在，请勿重复上传",
         )
 
+    cycle_id = _prepare_upload("archive", cycle_id)
+
     payload = await file.read()
     if len(payload) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
@@ -516,6 +749,7 @@ async def upload_archive(file: UploadFile = File(...)) -> dict:
 
         result = clean_archive_file(temp_path, filename)
         version = archive_store.create_version(result)
+        version = _bind_version("archive", int(version["id"]), cycle_id)
     except CleanError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except VersionExistsError as exc:
@@ -528,9 +762,11 @@ async def upload_archive(file: UploadFile = File(...)) -> dict:
 
 
 @app.delete("/api/archive/versions/{version_id}")
-def delete_archive_version(version_id: int) -> dict[str, str]:
+def delete_archive_version(
+    version_id: int, force: bool = False
+) -> dict[str, str]:
     try:
-        archive_store.delete_version(version_id)
+        _delete_version("archive", version_id, force)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "deleted"}
@@ -613,6 +849,7 @@ def list_inventory_versions() -> list[dict]:
 async def upload_inventory(
     file: UploadFile = File(...),
     snapshot_date: str = Form(...),
+    cycle_id: int | None = Form(None),
 ) -> dict:
     filename = Path(file.filename or "").name
     if not filename:
@@ -634,6 +871,8 @@ async def upload_inventory(
             detail=f"库存版本 {version_key} 已存在，请先删除旧版本或选择其他日期",
         )
 
+    cycle_id = _prepare_upload("inventory", cycle_id)
+
     payload = await file.read()
     if len(payload) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
@@ -650,6 +889,7 @@ async def upload_inventory(
 
         result = clean_inventory_file(temp_path, filename, version_key)
         version = inventory_store.create_version(result)
+        version = _bind_version("inventory", int(version["id"]), cycle_id)
     except CleanError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except VersionExistsError as exc:
@@ -662,9 +902,11 @@ async def upload_inventory(
 
 
 @app.delete("/api/inventory/versions/{version_id}")
-def delete_inventory_version(version_id: int) -> dict[str, str]:
+def delete_inventory_version(
+    version_id: int, force: bool = False
+) -> dict[str, str]:
     try:
-        inventory_store.delete_version(version_id)
+        _delete_version("inventory", version_id, force)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "deleted"}
@@ -785,6 +1027,7 @@ async def inspect_price(
 async def upload_price(
     file: UploadFile = File(...),
     price_month: str = Form(...),
+    cycle_id: int | None = Form(None),
 ) -> dict:
     filename = Path(file.filename or "").name
     if not filename:
@@ -807,6 +1050,18 @@ async def upload_price(
             detail=f"价格版本 {version_key} 已存在，请先删除旧版本或选择其他月份",
         )
 
+    cycle_id = _prepare_upload("price", cycle_id)
+    if cycle_id is not None:
+        cycle = version_center_store.get_cycle(cycle_id)
+        if cycle["period_start"][:7] != version_key[:7]:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"价格归属月份 {version_key} 与所选大版本"
+                    f"「{cycle['label']}」不一致"
+                ),
+            )
+
     payload = await file.read()
     if len(payload) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
@@ -823,10 +1078,18 @@ async def upload_price(
 
         result = clean_price_file(temp_path, filename, version_key)
         version = price_store.create_version(result)
+        version = _bind_version("price", int(version["id"]), cycle_id)
+        price_cycle_id = version.get("cycle_id")
         try:
-            product_point_store.create_from_price_version(
+            product_point_version = product_point_store.create_from_price_version(
                 version, price_store.get_all_records(version["id"])
             )
+            if price_cycle_id is not None:
+                version_center_store.attach_version(
+                    "product_point",
+                    int(product_point_version["id"]),
+                    int(price_cycle_id),
+                )
         except Exception as exc:  # noqa: BLE001 - 价格已入库，积分生成失败需提示
             version["product_point_error"] = str(exc)
     except CleanError as exc:
@@ -841,9 +1104,11 @@ async def upload_price(
 
 
 @app.delete("/api/price/versions/{version_id}")
-def delete_price_version(version_id: int) -> dict[str, str]:
+def delete_price_version(
+    version_id: int, force: bool = False
+) -> dict[str, str]:
     try:
-        price_store.delete_version(version_id)
+        _delete_version("price", version_id, force)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "deleted"}
@@ -927,9 +1192,11 @@ def list_product_point_versions() -> list[dict]:
 
 
 @app.get("/api/product-points/versions/{version_id}")
-def get_product_point_version(version_id: int) -> dict:
+def get_product_point_version(
+    version_id: int, base_date: str | None = None
+) -> dict:
     try:
-        return product_point_store.get_version_detail(version_id)
+        return product_point_store.get_version_detail(version_id, base_date)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -947,14 +1214,48 @@ def save_product_point_version(
     version_id: int, payload: ProductPointSavePayload
 ) -> dict:
     try:
+        version_date = None
+        small_cycle = None
+        if payload.cycle_id is not None:
+            small_cycle = version_center_store.get_cycle(payload.cycle_id)
+            if small_cycle["level"] != "week":
+                raise VersionCenterError("商品积分小版本必须选择周度周期")
+            parent_id = small_cycle.get("parent_id")
+            if parent_id is None:
+                raise VersionCenterError("周度周期缺少所属月度大版本")
+            big_version = product_point_store.get_version(version_id)
+            if big_version.get("cycle_id") is None:
+                version_center_store.attach_version(
+                    "product_point", version_id, int(parent_id)
+                )
+            elif big_version.get("cycle_id") != parent_id:
+                raise VersionCenterError(
+                    "所选周度小版本不属于该商品积分大版本所在的月份"
+                )
+            version_center_store.assert_upload_allowed(
+                "product_point_small", payload.cycle_id
+            )
+            version_date = small_cycle["period_end"]
+
         result = product_point_store.save_version(
             version_id,
             [entry.model_dump() for entry in payload.entries],
             base_date=payload.base_date,
             base_revision=payload.base_revision,
+            version_date=version_date,
         )
         small = result.get("current_small_version")
         if small:
+            if payload.cycle_id is not None:
+                version_center_store.attach_version(
+                    "product_point_small",
+                    int(small["id"]),
+                    payload.cycle_id,
+                )
+            else:
+                version_center_store.resolve_cycle_for_version(
+                    "product_point_small", int(small["id"])
+                )
             try:
                 incentive_point_store.ensure_for_nurture_small_version(
                     int(small["id"])
@@ -966,14 +1267,31 @@ def save_product_point_version(
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ProductPointConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except VersionDependencyError as exc:
+        raise _dependency_http_error(exc) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ProductPointError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.delete("/api/product-points/versions/{version_id}")
-def delete_product_point_version(version_id: int) -> dict[str, str]:
+def delete_product_point_version(
+    version_id: int, force: bool = False
+) -> dict[str, str]:
     try:
-        product_point_store.delete_version(version_id)
+        _delete_version("product_point", version_id, force)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"status": "deleted"}
+
+
+@app.delete("/api/product-points/small-versions/{small_version_id}")
+def delete_product_point_small_version(
+    small_version_id: int, force: bool = False
+) -> dict[str, str]:
+    try:
+        _delete_version("product_point_small", small_version_id, force)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return {"status": "deleted"}

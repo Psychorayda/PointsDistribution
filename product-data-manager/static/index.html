@@ -18,7 +18,14 @@
       </div>
 
       <div class="module-switch" role="tablist" aria-label="数据模块">
-        <button class="module-btn active" data-module="product" type="button" role="tab" aria-selected="true">
+        <button class="module-btn active" data-module="center" type="button" role="tab" aria-selected="true">
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path d="M4 5.5h6v5H4v-5Zm10 0h6v5h-6v-5ZM4 13.5h6v5H4v-5Zm10 0h6v5h-6v-5Z"
+                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+          </svg>
+          版本中心
+        </button>
+        <button class="module-btn" data-module="product" type="button" role="tab" aria-selected="false">
           <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
             <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 0v9m8-4.5L12 12 4 7.5M12 12v9"
                   fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
@@ -115,6 +122,57 @@
         </button>
       </header>
 
+      <section id="centerView" class="center-view" aria-label="版本中心">
+        <header class="center-hero">
+          <div>
+            <span class="center-eyebrow">版本中心</span>
+            <h2>按周期管理所有数据版本</h2>
+            <p>先完成月度基线，再更新本周数据。系统会提示现在该传什么、下一步传什么、还差什么。</p>
+          </div>
+          <div class="center-hero-actions">
+            <button id="centerNewMonth" class="btn btn-ghost" type="button">新建大版本</button>
+            <button id="centerNewWeek" class="btn btn-primary" type="button">新建小版本</button>
+          </div>
+        </header>
+
+        <section class="center-cycle-bar" aria-label="周期选择">
+          <label class="center-cycle-field" for="centerMonthSelect">
+            <span>月度大版本</span>
+            <select id="centerMonthSelect"></select>
+          </label>
+          <label class="center-cycle-field" for="centerWeekSelect">
+            <span>周度小版本</span>
+            <select id="centerWeekSelect"></select>
+          </label>
+          <div id="centerCompletion" class="center-completion"></div>
+          <button id="centerDeleteWeek" class="icon-btn center-cycle-delete" type="button" title="删除当前小版本" aria-label="删除当前小版本">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12M10 11v5M14 11v5"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </button>
+        </section>
+
+        <section id="centerNext" class="center-next" aria-label="下一步操作"></section>
+        <section id="centerPipeline" class="center-pipeline" aria-label="数据准备流水线"></section>
+
+        <section class="center-timeline-panel">
+          <div class="center-section-head">
+            <h3>周期时间轴</h3>
+            <p>月份为大版本，下方为所属周度小版本。点击可直接切换查看。</p>
+          </div>
+          <div id="centerTimeline" class="center-timeline"></div>
+        </section>
+
+        <section class="center-tree-panel">
+          <div class="center-section-head">
+            <h3>版本树</h3>
+            <p>展开查看每份数据的全部历史版本。删除子版本不会影响上级版本。</p>
+          </div>
+          <div id="centerTree" class="center-tree"></div>
+        </section>
+      </section>
+
       <section id="summaryCards" class="summary-cards" aria-label="数据概览"></section>
       <section id="reasonBar" class="reason-bar hidden" aria-label="异常类型"></section>
 
@@ -183,6 +241,10 @@
               仅看倒挂
             </label>
             <button id="pointsResetFilters" class="btn btn-ghost" type="button">重置</button>
+            <label class="points-cycle-field" for="pointsCycleSelect">
+              <span>保存到</span>
+              <select id="pointsCycleSelect"></select>
+            </label>
             <span class="points-spacer"></span>
             <button id="pointsSave" class="btn btn-primary" type="button" disabled>保存本期积分</button>
           </section>
@@ -435,6 +497,81 @@
       <div class="modal-actions">
         <button id="monthCancel" class="btn btn-ghost" type="button">取消</button>
         <button id="monthConfirm" class="btn btn-primary" type="button">确认上传</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="cycleOverlay" class="modal-overlay hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cycleTitle">
+      <h2 id="cycleTitle">新建月度大版本</h2>
+      <p id="cycleText">月度大版本是本月所有数据的基础容器。</p>
+      <input id="cycleLevel" type="hidden">
+      <label id="cycleMonthField" class="date-field" for="cycleMonth">
+        <span>所属月份</span>
+        <input id="cycleMonth" type="month">
+      </label>
+      <label id="cycleParentField" class="date-field hidden" for="cycleParent">
+        <span>所属大版本</span>
+        <select id="cycleParent"></select>
+      </label>
+      <label id="cycleStartField" class="date-field" for="cycleStart">
+        <span>周期开始</span>
+        <input id="cycleStart" type="date">
+      </label>
+      <label id="cycleEndField" class="date-field" for="cycleEnd">
+        <span>周期结束</span>
+        <input id="cycleEnd" type="date">
+      </label>
+      <label class="date-field" for="cycleLabel">
+        <span>显示名称（可选）</span>
+        <input id="cycleLabel" type="text" placeholder="如：12月第1周">
+      </label>
+      <div id="cycleError" class="settings-error hidden"></div>
+      <div class="modal-actions">
+        <button id="cycleCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="cycleConfirm" class="btn btn-primary" type="button">创建</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="wizardOverlay" class="modal-overlay hidden">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="wizardTitle">
+      <h2 id="wizardTitle">上传数据</h2>
+      <p id="wizardSubtitle">选择数据所属的版本周期后再上传。</p>
+
+      <div class="wizard-grid">
+        <label class="date-field" for="wizardMonth">
+          <span>所属月度大版本</span>
+          <select id="wizardMonth"></select>
+        </label>
+        <label id="wizardWeekField" class="date-field" for="wizardWeek">
+          <span>周度小版本</span>
+          <select id="wizardWeek"></select>
+        </label>
+      </div>
+
+      <div id="wizardDeps" class="wizard-deps"></div>
+
+      <div id="wizardExtra" class="wizard-extra"></div>
+
+      <label class="wizard-file" for="wizardFile">
+        <span class="wizard-file-icon">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+            <path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5M5 15v3a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-3"
+                  fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </span>
+        <span>
+          <strong id="wizardFileName">点击选择文件</strong>
+          <small id="wizardFileHint">支持 .xlsx 文件</small>
+        </span>
+        <input id="wizardFile" type="file" accept=".xlsx" hidden>
+      </label>
+
+      <div id="wizardError" class="settings-error hidden"></div>
+      <div class="modal-actions">
+        <button id="wizardCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="wizardConfirm" class="btn btn-primary" type="button" disabled>上传</button>
       </div>
     </div>
   </div>
