@@ -84,6 +84,17 @@
             商品积分
           </button>
         </div>
+
+        <div class="nav-group">
+          <span class="nav-group-title">测算分析</span>
+          <button class="module-btn" data-module="estimate" type="button" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path d="M4 19V5m0 14h16M7 15l3.5-4 3 2.5L18 7"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+            积分测算
+          </button>
+        </div>
       </div>
 
       <button id="uploadTrigger" class="upload-card" type="button">
@@ -439,6 +450,104 @@
         </section>
       </section>
 
+      <section id="estimateView" class="estimate-view hidden" aria-label="积分测算">
+        <div class="estimate-topbar">
+          <div class="estimate-topbar-row">
+            <label class="estimate-field">
+              <span>周度周期</span>
+              <select id="estimateCycleSelect"></select>
+            </label>
+            <label class="estimate-field estimate-name-field">
+              <span>方案名称</span>
+              <input id="estimateNameInput" type="text" maxlength="80" autocomplete="off" placeholder="输入方案名称">
+            </label>
+            <label class="estimate-field">
+              <span>测算方案</span>
+              <select id="estimateScenarioSelect"></select>
+            </label>
+            <div id="estimateSourceChips" class="estimate-source-chips"></div>
+          </div>
+          <div class="estimate-actions">
+            <button id="estimateNew" class="btn btn-primary btn-small" type="button">新建方案</button>
+            <button id="estimateDuplicate" class="btn btn-ghost btn-small" type="button">复制方案</button>
+            <button id="estimateSave" class="btn btn-primary btn-small" type="button" disabled>保存方案</button>
+            <button id="estimateConfirm" class="btn btn-ghost btn-small" type="button">定稿</button>
+            <button id="estimateRefreshSource" class="btn btn-ghost btn-small" type="button">刷新数据源</button>
+            <button id="estimateSyncPriority" class="btn btn-ghost btn-small" type="button">同步优先级到激励积分</button>
+            <button id="estimateDelete" class="btn btn-danger-ghost btn-small" type="button">删除</button>
+            <button id="estimateExport" class="btn btn-ghost btn-small" type="button">导出 Excel</button>
+            <span id="estimateDirtyBadge" class="estimate-dirty hidden">有未保存修改</span>
+            <span id="estimateStatusBadge" class="mini-chip"></span>
+          </div>
+        </div>
+
+        <section id="estimateReadiness" class="estimate-readiness hidden"></section>
+        <section id="estimateSummary" class="summary-cards estimate-summary" aria-label="积分测算概览"></section>
+
+        <div id="estimateEmpty" class="estimate-empty hidden"></div>
+
+        <div id="estimateBody" class="estimate-body">
+          <div class="estimate-workbench">
+            <div class="estimate-main">
+              <section class="estimate-panel">
+                <div class="estimate-panel-head">
+                  <h3>商品优先级与目标</h3>
+                  <span class="estimate-panel-hint">可拖动或使用 ↑↓ 调整优先级；点击库存匹配状态可手工指定库存编码</span>
+                </div>
+                <div id="estimateProducts" class="estimate-products"></div>
+              </section>
+
+              <section class="estimate-panel">
+                <div class="estimate-panel-head">
+                  <h3>兑换上限矩阵（条/户）</h3>
+                  <div class="estimate-matrix-actions">
+                    <span id="estimateCalcState" class="estimate-calc-state"></span>
+                    <button id="estimateUndo" class="btn btn-ghost btn-small" type="button">撤销</button>
+                    <button id="estimateClearCaps" class="btn btn-ghost btn-small" type="button">清空上限</button>
+                  </div>
+                </div>
+                <div id="estimateMatrixWrap" class="estimate-matrix-wrap"></div>
+              </section>
+            </div>
+
+            <aside class="estimate-side">
+              <section class="estimate-panel">
+                <div class="estimate-panel-head">
+                  <h3>一键预设方案</h3>
+                  <span class="estimate-panel-hint">先预览候选，再应用为草稿</span>
+                </div>
+                <div id="estimatePresetList" class="estimate-preset-list"></div>
+                <div class="estimate-guard">
+                  <label class="estimate-field">
+                    <span>末位保底保留率（%）</span>
+                    <input id="estimateGuardRatio" type="number" min="0" max="100" step="1">
+                  </label>
+                  <label class="estimate-field">
+                    <span>每段最少保留（条）</span>
+                    <input id="estimateGuardMin" type="number" min="0" step="1">
+                  </label>
+                </div>
+              </section>
+
+              <section class="estimate-panel">
+                <div class="estimate-panel-head"><h3>测算提示</h3></div>
+                <div id="estimateNotice" class="estimate-notice"></div>
+              </section>
+            </aside>
+          </div>
+
+          <section class="estimate-tabs-panel">
+            <div class="estimate-tabs" role="tablist">
+              <button class="estimate-tab active" data-estimate-tab="products" type="button" role="tab">商品供需</button>
+              <button class="estimate-tab" data-estimate-tab="tiers" type="button" role="tab">积分段汇总</button>
+              <button class="estimate-tab" data-estimate-tab="customers" type="button" role="tab">客户明细</button>
+              <button class="estimate-tab" data-estimate-tab="warnings" type="button" role="tab">异常与预警</button>
+            </div>
+            <div id="estimateTabContent" class="estimate-tab-content"></div>
+          </section>
+        </div>
+      </section>
+
       <section id="settingsView" class="settings-view hidden" aria-label="系统设置">
         <div class="settings-layout">
           <nav class="settings-nav" aria-label="系统设置分类">
@@ -769,6 +878,19 @@
       <div class="modal-actions">
         <button id="wizardCancel" class="btn btn-ghost" type="button">取消</button>
         <button id="wizardConfirm" class="btn btn-primary" type="button" disabled>上传</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="estimatePresetOverlay" class="modal-overlay hidden">
+    <div class="modal modal-wide estimate-preset-modal" role="dialog" aria-modal="true" aria-labelledby="estimatePresetTitle">
+      <h2 id="estimatePresetTitle">预设方案预览</h2>
+      <p id="estimatePresetDesc"></p>
+      <div id="estimatePresetSummary" class="estimate-preset-summary"></div>
+      <div id="estimatePresetChanges" class="estimate-preset-changes"></div>
+      <div class="modal-actions">
+        <button id="estimatePresetCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="estimatePresetApply" class="btn btn-primary" type="button">应用为草稿</button>
       </div>
     </div>
   </div>

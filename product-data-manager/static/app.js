@@ -1546,6 +1546,40 @@
     showAll: false,
   };
 
+  const estimateState = {
+    context: null,
+    cycles: [],
+    cycleId: null,
+    scenarios: [],
+    detail: null,
+    result: null,
+    dirty: false,
+    saving: false,
+    calculating: false,
+    calcTimer: null,
+    calcSeq: 0,
+    contextSeq: 0,
+    undoStack: [],
+    activeTab: "products",
+    expandedTiers: new Set(),
+    customers: {
+      search: "",
+      tierSeq: "",
+      district: "",
+      status: "all",
+      sort: "available_points",
+      order: "desc",
+      page: 1,
+      pageSize: 50,
+      data: null,
+      loading: false,
+      searchTimer: null,
+      seq: 0,
+    },
+    preset: null,
+    presetLoading: false,
+  };
+
   const formulaState = {
     loaded: false,
     saving: false,
@@ -1875,6 +1909,45 @@
     wizardCancel: $("wizardCancel"),
     wizardConfirm: $("wizardConfirm"),
     pointsCycleSelect: $("pointsCycleSelect"),
+    estimateView: $("estimateView"),
+    estimateCycleSelect: $("estimateCycleSelect"),
+    estimateNameInput: $("estimateNameInput"),
+    estimateScenarioSelect: $("estimateScenarioSelect"),
+    estimateSourceChips: $("estimateSourceChips"),
+    estimateNew: $("estimateNew"),
+    estimateDuplicate: $("estimateDuplicate"),
+    estimateSave: $("estimateSave"),
+    estimateConfirm: $("estimateConfirm"),
+    estimateRefreshSource: $("estimateRefreshSource"),
+    estimateSyncPriority: $("estimateSyncPriority"),
+    estimateDelete: $("estimateDelete"),
+    estimateExport: $("estimateExport"),
+    estimateDirtyBadge: $("estimateDirtyBadge"),
+    estimateStatusBadge: $("estimateStatusBadge"),
+    estimateReadiness: $("estimateReadiness"),
+    estimateSummary: $("estimateSummary"),
+    estimateEmpty: $("estimateEmpty"),
+    estimateBody: $("estimateBody"),
+    estimateProducts: $("estimateProducts"),
+    estimateMatrixWrap: $("estimateMatrixWrap"),
+    estimateCalcState: $("estimateCalcState"),
+    estimateUndo: $("estimateUndo"),
+    estimateClearCaps: $("estimateClearCaps"),
+    estimatePresetList: $("estimatePresetList"),
+    estimateGuardRatio: $("estimateGuardRatio"),
+    estimateGuardMin: $("estimateGuardMin"),
+    estimateNotice: $("estimateNotice"),
+    estimateTabContent: $("estimateTabContent"),
+    estimateTabs: Array.from(
+      document.querySelectorAll("[data-estimate-tab]")
+    ),
+    estimatePresetOverlay: $("estimatePresetOverlay"),
+    estimatePresetTitle: $("estimatePresetTitle"),
+    estimatePresetDesc: $("estimatePresetDesc"),
+    estimatePresetSummary: $("estimatePresetSummary"),
+    estimatePresetChanges: $("estimatePresetChanges"),
+    estimatePresetCancel: $("estimatePresetCancel"),
+    estimatePresetApply: $("estimatePresetApply"),
   };
 
   const TRASH_ICON = `
@@ -2076,6 +2149,7 @@
     if (state.module === "center") {
       els.centerView.classList.remove("hidden");
       els.pointsView.classList.add("hidden");
+      els.estimateView.classList.add("hidden");
       els.settingsView.classList.add("hidden");
       els.summaryCards.classList.add("hidden");
       els.reasonBar.classList.add("hidden");
@@ -2091,7 +2165,27 @@
       setUploading(false);
       return;
     }
+    if (state.module === "estimate") {
+      els.centerView.classList.add("hidden");
+      els.pointsView.classList.add("hidden");
+      els.settingsView.classList.add("hidden");
+      els.estimateView.classList.remove("hidden");
+      els.summaryCards.classList.add("hidden");
+      els.reasonBar.classList.add("hidden");
+      els.dataToolbar.classList.add("hidden");
+      els.tablePanel.classList.add("hidden");
+      els.batchBar.classList.add("hidden");
+      els.uploadTrigger.classList.add("hidden");
+      els.versionSection.classList.add("hidden");
+      els.exportBtn.classList.add("hidden");
+      els.settingsButton.classList.remove("active");
+      els.inventoryUnitSwitch.classList.add("hidden");
+      document.title = "积分测算 · 数据管理";
+      setUploading(false);
+      return;
+    }
     els.centerView.classList.add("hidden");
+    els.estimateView.classList.add("hidden");
     const isPoints = state.module === "points";
     els.inventoryUnitSwitch.classList.toggle(
       "hidden",
@@ -2237,6 +2331,10 @@
     }
     if (moduleKey === "points") {
       await activatePointsModule();
+      return;
+    }
+    if (moduleKey === "estimate") {
+      await activateEstimateModule();
       return;
     }
     if (state.module === moduleKey && state.initialized) {
@@ -6084,6 +6182,7 @@
     els.settingsView.classList.remove("hidden");
     els.centerView.classList.add("hidden");
     els.pointsView.classList.add("hidden");
+    els.estimateView.classList.add("hidden");
     els.summaryCards.classList.add("hidden");
     els.reasonBar.classList.add("hidden");
     els.dataToolbar.classList.add("hidden");
@@ -6118,18 +6217,20 @@
     els.settingsView.classList.add("hidden");
     const isPoints = state.module === "points";
     const isCenter = state.module === "center";
+    const isEstimate = state.module === "estimate";
     els.centerView.classList.toggle("hidden", !isCenter);
     els.pointsView.classList.toggle("hidden", !isPoints);
-    els.summaryCards.classList.toggle("hidden", isPoints || isCenter);
-    els.dataToolbar.classList.toggle("hidden", isPoints || isCenter);
-    els.tablePanel.classList.toggle("hidden", isPoints || isCenter);
-    els.exportBtn.classList.toggle("hidden", isCenter);
-    els.uploadTrigger.classList.toggle("hidden", isPoints || isCenter);
+    els.estimateView.classList.toggle("hidden", !isEstimate);
+    els.summaryCards.classList.toggle("hidden", isPoints || isCenter || isEstimate);
+    els.dataToolbar.classList.toggle("hidden", isPoints || isCenter || isEstimate);
+    els.tablePanel.classList.toggle("hidden", isPoints || isCenter || isEstimate);
+    els.exportBtn.classList.toggle("hidden", isCenter || isEstimate);
+    els.uploadTrigger.classList.toggle("hidden", isPoints || isCenter || isEstimate);
     els.batchBar.classList.toggle(
       "hidden",
-      isPoints || isCenter || state.selection.size === 0
+      isPoints || isCenter || isEstimate || state.selection.size === 0
     );
-    els.versionSection.classList.toggle("hidden", isCenter);
+    els.versionSection.classList.toggle("hidden", isCenter || isEstimate);
     els.settingsButton.classList.remove("active");
 
     if (isCenter) {
@@ -6137,6 +6238,23 @@
       els.versionMeta.textContent =
         "周期在「系统设置 · 访销日历」中设定 · 这里负责更新数据、显示异常与跳转浏览";
       document.title = "版本中心 · 数据管理";
+      return;
+    }
+
+    if (isEstimate) {
+      els.versionTitle.textContent = "积分测算";
+      els.versionMeta.textContent =
+        "按激励商品优先级与积分段上限测算客户积分兑换与货源消耗";
+      document.title = "积分测算 · 数据管理";
+      if (estimateState.detail) {
+        renderEstimateHeader();
+        renderEstimateSummary();
+        renderEstimateProducts();
+        renderEstimateMatrix();
+        renderEstimateNotice();
+        renderEstimateTab();
+        updateEstimateControls();
+      }
       return;
     }
 
@@ -9602,9 +9720,2499 @@
     return `/api/incentive-points/periods/${incentiveState.period.id}/export`;
   }
 
+  // ---------- point estimate ----------
+
+  const ESTIMATE_PRESETS = [
+    { key: "balanced", label: "库存均衡方案", desc: "以库存/目标为基准，若目标积分总量超过可用积分则等比例缩放，争取各商品覆盖均衡。" },
+    { key: "priority", label: "优先级保量方案", desc: "严格按优先级顺序优先满足高优先级商品目标，剩余积分再分配给后续商品。" },
+    { key: "tail_guard", label: "末位保底方案", desc: "提高末位商品在每段的可兑潜力保留率（默认不低于 80%），避免末位商品断档。" },
+    { key: "high_tier", label: "高分段去化方案", desc: "目标仍受库存约束，但优先把需求分配给高积分段客户，消耗沉淀积分。" },
+    { key: "history", label: "历史/画像基准方案", desc: "商品与积分段匹配时加载画像基准矩阵；否则加载上一套历史方案；否则保留当前上限。" },
+  ];
+
+  const ESTIMATE_MATCH_LABELS = {
+    matched: "库存已匹配",
+    name_matched: "名称匹配",
+    manual: "手工匹配",
+    not_found: "未匹配",
+    manual_missing: "编码无效",
+    missing_version: "无库存版本",
+  };
+
+  function estimateEl(tag, className = "", text = null) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    if (text !== null && text !== undefined) {
+      node.textContent = String(text);
+    }
+    return node;
+  }
+
+  function formatEstimateBox(value) {
+    if (value === null || value === undefined || value === "") {
+      return "—";
+    }
+    const number = Number(value);
+    if (Number.isNaN(number)) {
+      return String(value);
+    }
+    return number.toLocaleString("zh-CN", {
+      minimumFractionDigits: 3,
+      maximumFractionDigits: 3,
+    });
+  }
+
+  function formatEstimateSignedBox(value) {
+    if (value === null || value === undefined || value === "") {
+      return "—";
+    }
+    const number = Number(value);
+    if (Number.isNaN(number)) {
+      return String(value);
+    }
+    return `${number > 0 ? "+" : ""}${formatEstimateBox(number)}`;
+  }
+
+  function estimateHasUnsavedChanges() {
+    return Boolean(estimateState.detail && estimateState.dirty);
+  }
+
+  function estimateGuardDirty(action) {
+    if (!estimateHasUnsavedChanges()) {
+      return false;
+    }
+    openConfirm({
+      title: "放弃未保存的测算修改？",
+      text: "当前积分测算方案有未保存的修改，继续操作将丢失这些修改。",
+      confirmLabel: "放弃修改",
+      danger: true,
+      action,
+    });
+    return true;
+  }
+
+  function estimateReadOnly() {
+    return Boolean(
+      estimateState.detail && estimateState.detail.status === "confirmed"
+    );
+  }
+
+  function estimateOrderedProducts(includeDisabled = true) {
+    if (!estimateState.detail) {
+      return [];
+    }
+    const list = [...(estimateState.detail.products || [])];
+    if (!includeDisabled) {
+      return list
+        .filter((product) => product.enabled)
+        .sort(estimateProductCompare);
+    }
+    return list.sort(estimateProductCompare);
+  }
+
+  function estimateProductCompare(left, right) {
+    const compareNullable = (a, b) => {
+      const av = a === null || a === undefined ? 1e12 : Number(a);
+      const bv = b === null || b === undefined ? 1e12 : Number(b);
+      return av - bv;
+    };
+    return (
+      compareNullable(left.priority, right.priority) ||
+      compareNullable(left.sort_order, right.sort_order) ||
+      Number(left.seq || 0) - Number(right.seq || 0) ||
+      Number(left.id || 0) - Number(right.id || 0)
+    );
+  }
+
+  function estimateProductById(id) {
+    return (estimateState.detail?.products || []).find(
+      (product) => Number(product.id) === Number(id)
+    );
+  }
+
+  function estimateProductResult(id) {
+    return (estimateState.result?.products || []).find(
+      (product) => Number(product.id) === Number(id)
+    );
+  }
+
+  function estimateTierResult(seq) {
+    return (estimateState.result?.tiers || []).find(
+      (tier) => Number(tier.seq) === Number(seq)
+    );
+  }
+
+  function estimateTierProductResult(tierSeq, productId) {
+    const tier = estimateTierResult(tierSeq);
+    if (!tier) {
+      return null;
+    }
+    return (tier.per_product || []).find(
+      (item) => Number(item.product_id) === Number(productId)
+    );
+  }
+
+  function estimateConfigPayload() {
+    const detail = estimateState.detail;
+    if (!detail) {
+      return null;
+    }
+    const caps = [];
+    for (const product of detail.products || []) {
+      (product.caps || []).forEach((cap, index) => {
+        caps.push({
+          product_id: Number(product.id),
+          tier_seq: index + 1,
+          cap: Number(cap || 0),
+        });
+      });
+    }
+    return {
+      products: (detail.products || []).map((product) => ({
+        id: Number(product.id),
+        priority:
+          product.priority === null || product.priority === undefined
+            ? null
+            : Number(product.priority),
+        sort_order:
+          product.sort_order === null || product.sort_order === undefined
+            ? null
+            : Number(product.sort_order),
+        points: Number(product.points || 0),
+        enabled: Boolean(product.enabled),
+        target_box: Number(product.target_box || 0),
+        target_carton: Number(product.target_carton || 0),
+        inventory_code: String(product.inventory_code || ""),
+      })),
+      caps,
+      guard: {
+        retention_ratio: Number(detail.guard?.retention_ratio ?? 0.25),
+        min_units: Number(detail.guard?.min_units ?? 1),
+      },
+    };
+  }
+
+  function estimateSnapshot() {
+    return JSON.stringify({
+      products: (estimateState.detail?.products || []).map((product) => ({
+        id: product.id,
+        priority: product.priority,
+        sort_order: product.sort_order,
+        points: product.points,
+        enabled: product.enabled,
+        target_box: product.target_box,
+        target_carton: product.target_carton,
+        inventory_code: product.inventory_code,
+        caps: [...(product.caps || [])],
+      })),
+      guard: { ...(estimateState.detail?.guard || {}) },
+      name: estimateState.detail?.name || "",
+    });
+  }
+
+  function pushEstimateUndo() {
+    if (!estimateState.detail) {
+      return;
+    }
+    estimateState.undoStack.push(estimateSnapshot());
+    if (estimateState.undoStack.length > 30) {
+      estimateState.undoStack.shift();
+    }
+    updateEstimateControls();
+  }
+
+  function markEstimateDirty() {
+    if (!estimateState.detail || estimateReadOnly()) {
+      return;
+    }
+    estimateState.dirty = true;
+    updateEstimateControls();
+  }
+
+  function closeEstimatePresetModal() {
+    els.estimatePresetOverlay?.classList.add("hidden");
+    estimateState.preset = null;
+  }
+
+  function updateEstimateCalcState() {
+    if (!els.estimateCalcState) {
+      return;
+    }
+    if (estimateState.calculating) {
+      els.estimateCalcState.textContent = "正在测算…";
+      els.estimateCalcState.classList.add("is-busy");
+    } else if (estimateState.result) {
+      els.estimateCalcState.textContent = "已更新";
+      els.estimateCalcState.classList.remove("is-busy");
+    } else {
+      els.estimateCalcState.textContent = "";
+      els.estimateCalcState.classList.remove("is-busy");
+    }
+  }
+
+  function updateEstimateControls() {
+    const detail = estimateState.detail;
+    const readOnly = estimateReadOnly();
+    const loading = estimateState.saving;
+    if (els.estimateNew) {
+      els.estimateNew.disabled =
+        loading || !(estimateState.context?.can_create ?? false);
+    }
+    if (els.estimateDuplicate) {
+      els.estimateDuplicate.disabled = loading || !detail;
+    }
+    if (els.estimateSave) {
+      els.estimateSave.disabled =
+        loading || !detail || readOnly || !estimateState.dirty;
+    }
+    if (els.estimateConfirm) {
+      els.estimateConfirm.disabled = loading || !detail || readOnly;
+    }
+    if (els.estimateRefreshSource) {
+      els.estimateRefreshSource.disabled = loading || !detail || readOnly;
+    }
+    if (els.estimateSyncPriority) {
+      els.estimateSyncPriority.disabled = loading || !detail || readOnly;
+    }
+    if (els.estimateDelete) {
+      els.estimateDelete.disabled = loading || !detail || readOnly;
+    }
+    if (els.estimateExport) {
+      els.estimateExport.disabled = loading || !detail;
+    }
+    if (els.estimateUndo) {
+      els.estimateUndo.disabled =
+        readOnly || estimateState.undoStack.length === 0;
+    }
+    if (els.estimateClearCaps) {
+      els.estimateClearCaps.disabled = loading || !detail || readOnly;
+    }
+    if (els.estimateNameInput) {
+      els.estimateNameInput.disabled = loading || !detail || readOnly;
+    }
+    if (els.estimateGuardRatio) {
+      els.estimateGuardRatio.disabled = loading || !detail || readOnly;
+    }
+    if (els.estimateGuardMin) {
+      els.estimateGuardMin.disabled = loading || !detail || readOnly;
+    }
+    els.estimateDirtyBadge?.classList.toggle(
+      "hidden",
+      !estimateState.dirty || !detail
+    );
+    if (els.estimateStatusBadge) {
+      els.estimateStatusBadge.textContent = detail
+        ? `${detail.status === "confirmed" ? "已定稿" : "草稿"} · V${detail.revision}`
+        : "";
+    }
+    updateEstimateCalcState();
+  }
+
+  function renderEstimateHeader() {
+    const context = estimateState.context;
+    const detail = estimateState.detail;
+    if (els.estimateCycleSelect) {
+      els.estimateCycleSelect.replaceChildren();
+      if (!estimateState.cycles.length) {
+        els.estimateCycleSelect.append(new Option("暂无周度周期", ""));
+        els.estimateCycleSelect.disabled = true;
+      } else {
+        for (const cycle of estimateState.cycles) {
+          els.estimateCycleSelect.append(
+            new Option(
+              `${cycle.label}（${cycle.period_start} ~ ${cycle.period_end}）`,
+              String(cycle.id)
+            )
+          );
+        }
+        els.estimateCycleSelect.disabled = false;
+        if (estimateState.cycleId) {
+          els.estimateCycleSelect.value = String(estimateState.cycleId);
+        }
+      }
+    }
+    if (els.estimateScenarioSelect) {
+      els.estimateScenarioSelect.replaceChildren();
+      if (!estimateState.scenarios.length) {
+        els.estimateScenarioSelect.append(new Option("暂无方案", ""));
+        els.estimateScenarioSelect.disabled = true;
+      } else {
+        for (const item of estimateState.scenarios) {
+          els.estimateScenarioSelect.append(
+            new Option(
+              `${item.name}（${item.status === "confirmed" ? "已定稿" : "草稿"} · V${item.revision}）`,
+              String(item.id)
+            )
+          );
+        }
+        els.estimateScenarioSelect.disabled = false;
+        if (detail) {
+          els.estimateScenarioSelect.value = String(detail.id);
+        }
+      }
+    }
+    if (els.estimateNameInput) {
+      els.estimateNameInput.value = detail?.name || "";
+    }
+    renderEstimateSourceChips();
+    renderEstimateReadiness();
+    updateEstimateControls();
+  }
+
+  function renderEstimateSourceChips() {
+    if (!els.estimateSourceChips) {
+      return;
+    }
+    const detail = estimateState.detail;
+    const context = estimateState.context;
+    els.estimateSourceChips.replaceChildren();
+    const items = [
+      {
+        label: "客户积分",
+        value:
+          detail?.customer_version_key ||
+          context?.customer_version?.version_key ||
+          "未关联",
+        ready: detail
+          ? Boolean(detail.customer_version_id)
+          : Boolean(context?.readiness?.customer?.ready),
+      },
+      {
+        label: "商品库存",
+        value:
+          detail?.inventory_version_key ||
+          context?.inventory_version?.version_key ||
+          "未关联",
+        ready: detail
+          ? Boolean(detail.inventory_version_id)
+          : Boolean(context?.readiness?.inventory?.ready),
+      },
+      {
+        label: "激励期",
+        value: detail
+          ? `${detail.incentive_version_key || ""}/${detail.incentive_period_date || ""}`
+          : context?.incentive_period
+            ? `${context.incentive_period.version_key}/${context.incentive_period.version_date}`
+            : "未生成",
+        ready: detail
+          ? Boolean(detail.incentive_period_id)
+          : Boolean(context?.readiness?.incentive?.ready),
+      },
+      {
+        label: "积分区间",
+        value:
+          detail?.point_range_plan_date ||
+          context?.point_range?.plan_date ||
+          "未配置",
+        ready: detail
+          ? Boolean(detail.boundaries?.length)
+          : Boolean(context?.readiness?.point_range?.ready),
+      },
+    ];
+    for (const item of items) {
+      const chip = estimateEl(
+        "span",
+        `estimate-chip ${item.ready ? "is-ready" : "is-danger"}`,
+        `${item.label}：${item.value}`
+      );
+      chip.title = item.ready ? "数据源已就绪" : "数据源未就绪";
+      els.estimateSourceChips.append(chip);
+    }
+    if (context?.enabled_product_count !== undefined) {
+      const chip = estimateEl(
+        "span",
+        `estimate-chip ${context.enabled_product_count ? "is-ready" : "is-warn"}`,
+        `启用商品：${context.enabled_product_count} 个`
+      );
+      els.estimateSourceChips.append(chip);
+    }
+  }
+
+  function renderEstimateReadiness() {
+    if (!els.estimateReadiness) {
+      return;
+    }
+    const messages = estimateState.context?.messages || [];
+    els.estimateReadiness.replaceChildren();
+    if (!messages.length) {
+      els.estimateReadiness.classList.add("hidden");
+      return;
+    }
+    for (const message of messages) {
+      els.estimateReadiness.append(estimateEl("span", "", `• ${message}`));
+    }
+    els.estimateReadiness.classList.remove("hidden");
+  }
+
+  function renderEstimateEmptyState() {
+    const detail = estimateState.detail;
+    const context = estimateState.context;
+    els.estimateEmpty.classList.toggle("hidden", Boolean(detail));
+    els.estimateBody.classList.toggle("hidden", !detail);
+    els.estimateSummary.classList.toggle(
+      "hidden",
+      !detail || !estimateState.result
+    );
+    if (detail) {
+      els.estimateEmpty.replaceChildren();
+      return;
+    }
+    els.estimateEmpty.replaceChildren();
+    let title = "请选择或创建积分测算方案";
+    let text = "方案会完整固化当前客户积分、库存、激励期、积分区间与上限矩阵，便于对比与复核。";
+    if (!context?.cycle) {
+      title = "尚未创建周度小版本";
+      text = "请先在版本中心创建周度小版本，并准备客户积分、库存与激励商品积分数据。";
+    } else if (!context.can_create) {
+      title = "当前周期数据源尚未就绪";
+      text = "请先补齐下列数据后，再新建积分测算方案：";
+    }
+    els.estimateEmpty.append(estimateEl("h3", "", title));
+    els.estimateEmpty.append(estimateEl("p", "", text));
+    if (context && !context.can_create && (context.messages || []).length) {
+      const list = document.createElement("ul");
+      for (const message of context.messages) {
+        list.append(estimateEl("li", "", message));
+      }
+      els.estimateEmpty.append(list);
+    }
+    if (context?.cycle && context.can_create) {
+      const button = estimateEl("button", "btn btn-primary", "新建第一个测算方案");
+      button.type = "button";
+      button.addEventListener("click", createEstimateScenario);
+      els.estimateEmpty.append(button);
+    }
+  }
+
+  function renderEstimateSummary() {
+    els.estimateSummary.replaceChildren();
+    const summary = estimateState.result?.summary;
+    if (!summary) {
+      return;
+    }
+    const cards = [
+      {
+        label: "客户数",
+        value: formatPoints(summary.customer_count),
+        hint: `0 分客户 ${formatPoints(summary.zero_points_count)} 户`,
+        tone: "blue",
+      },
+      {
+        label: "当前可用积分",
+        value: formatPoints(summary.total_points),
+        hint: `户均 ${formatPoints(Math.round(summary.total_points / Math.max(1, summary.customer_count)))} 分`,
+        tone: "blue",
+      },
+      {
+        label: "预计使用积分",
+        value: formatPoints(summary.total_used_points),
+        hint: `使用率 ${formatShare(summary.usage_rate)}`,
+        tone: "green",
+      },
+      {
+        label: "剩余积分",
+        value: formatPoints(summary.remaining_points),
+        hint: `剩余占比 ${formatShare(summary.remaining_ratio)}`,
+        tone: summary.remaining_ratio > 20 ? "red" : "gray",
+      },
+      {
+        label: "预计兑换货源",
+        value: `${formatEstimateBox(summary.total_demand_box)} 箱`,
+        hint: `${formatPoints(summary.total_demand_units)} 条`,
+        tone: "blue",
+      },
+      {
+        label: "库存 / 目标",
+        value: `${formatEstimateBox(summary.total_stock_box)} 箱`,
+        hint: `目标 ${formatEstimateBox(summary.total_target_box)} 箱`,
+        tone: "gray",
+      },
+      {
+        label: "供需差（相对目标）",
+        value: `${formatEstimateSignedBox(summary.gap_to_target_box)} 箱`,
+        hint:
+          summary.target_achievement === null
+            ? "未设置目标"
+            : `目标达成率 ${formatShare(summary.target_achievement)}`,
+        tone: summary.gap_to_target_box > 0.0001 ? "red" : "green",
+      },
+      {
+        label: "未兑换客户",
+        value: formatPoints(summary.unredeemed_count),
+        hint: `低于最低分值 ${formatPoints(summary.below_min_points_count)} 户`,
+        tone: summary.unredeemed_count > 0 ? "gray" : "green",
+      },
+    ];
+    for (const card of cards) {
+      const node = estimateEl("div", `summary-card tone-${card.tone}`);
+      node.append(estimateEl("span", "summary-label", card.label));
+      node.append(estimateEl("strong", "summary-value", card.value));
+      node.append(estimateEl("span", "summary-hint", card.hint));
+      els.estimateSummary.append(node);
+    }
+  }
+
+  function renderEstimateProducts() {
+    els.estimateProducts.replaceChildren();
+    if (!estimateState.detail) {
+      return;
+    }
+    const readOnly = estimateReadOnly();
+    const products = estimateOrderedProducts(true);
+    if (!products.length) {
+      els.estimateProducts.append(
+        estimateEl("div", "estimate-empty", "当前激励期没有启用商品")
+      );
+      return;
+    }
+    let draggingId = null;
+    products.forEach((product, index) => {
+      const result = estimateProductResult(product.id);
+      const row = estimateEl(
+        "div",
+        `estimate-product-row${product.enabled ? "" : " is-disabled"}`
+      );
+      row.draggable = false;
+      row.dataset.productId = String(product.id);
+
+      row.addEventListener("dragover", (event) => {
+        if (readOnly || draggingId === null) {
+          return;
+        }
+        event.preventDefault();
+        row.classList.add("is-drop-target");
+      });
+      row.addEventListener("dragleave", () => {
+        row.classList.remove("is-drop-target");
+      });
+      row.addEventListener("drop", (event) => {
+        if (readOnly) {
+          return;
+        }
+        event.preventDefault();
+        row.classList.remove("is-drop-target");
+        const sourceId =
+          draggingId ?? Number(event.dataTransfer.getData("text/plain"));
+        if (sourceId && Number(sourceId) !== Number(product.id)) {
+          reorderEstimateProduct(Number(sourceId), Number(product.id));
+        }
+      });
+
+      const handle = estimateEl("span", "estimate-drag-handle", "⋮⋮");
+      handle.draggable = !readOnly;
+      handle.addEventListener("dragstart", (event) => {
+        if (readOnly) {
+          return;
+        }
+        draggingId = product.id;
+        row.classList.add("is-dragging");
+        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.setData("text/plain", String(product.id));
+      });
+      handle.addEventListener("dragend", () => {
+        row.classList.remove("is-dragging");
+        els.estimateProducts
+          .querySelectorAll(".is-drop-target")
+          .forEach((node) => node.classList.remove("is-drop-target"));
+        draggingId = null;
+      });
+      row.append(handle);
+      row.append(estimateEl("span", "estimate-rank", String(index + 1)));
+
+      const nameBox = estimateEl("div", "estimate-product-name");
+      nameBox.append(estimateEl("strong", "", product.name));
+      nameBox.append(
+        estimateEl(
+          "small",
+          "",
+          `${product.barcode || "无条码"} · ${product.manufacturer || "未知厂商"}`
+        )
+      );
+      row.append(nameBox);
+
+      const pointsField = estimateEl("div", "estimate-inline-field");
+      const pointsInput = document.createElement("input");
+      pointsInput.type = "number";
+      pointsInput.min = "0";
+      pointsInput.step = "1";
+      pointsInput.value = String(product.points ?? 0);
+      pointsInput.disabled = readOnly;
+      pointsInput.title = "本期积分（分/条）";
+      pointsInput.addEventListener("change", () => {
+        const value = Number(pointsInput.value);
+        if (!Number.isInteger(value) || value < 0) {
+          toast("本期积分必须为非负整数", "error", 3600);
+          pointsInput.value = String(product.points ?? 0);
+          return;
+        }
+        if (value === Number(product.points)) {
+          return;
+        }
+        pushEstimateUndo();
+        product.points = value;
+        markEstimateDirty();
+        renderEstimateMatrix();
+        recalculateEstimate();
+      });
+      pointsField.append(pointsInput);
+      row.append(pointsField);
+
+      const stockBox = estimateEl("div", "estimate-product-metric");
+      stockBox.append(
+        estimateEl("strong", "", `${formatEstimateBox(product.stock_box)} 箱`)
+      );
+      stockBox.append(
+        estimateEl(
+          "small",
+          "",
+          `${formatPoints(Math.round(Number(product.stock_carton || 0)))} 条${product.inventory_code ? ` · ${product.inventory_code}` : ""}`
+        )
+      );
+      row.append(stockBox);
+
+      const targetField = estimateEl("div", "estimate-product-metric");
+      const targetInput = document.createElement("input");
+      targetInput.type = "number";
+      targetInput.min = "0";
+      targetInput.step = "0.001";
+      targetInput.value = String(Number(product.target_box || 0).toFixed(3));
+      targetInput.disabled = readOnly;
+      targetInput.className = "estimate-cap-input";
+      targetInput.title = "目标货源（箱），可高于或低于当前库存";
+      targetInput.addEventListener("change", () => {
+        const value = Number(targetInput.value);
+        if (!Number.isFinite(value) || value < 0) {
+          toast("目标箱数不能为负数", "error", 3600);
+          targetInput.value = String(Number(product.target_box || 0).toFixed(3));
+          return;
+        }
+        pushEstimateUndo();
+        product.target_box = Math.round(value * 1000) / 1000;
+        product.target_carton = Number((value * 250).toFixed(6));
+        markEstimateDirty();
+        recalculateEstimate();
+      });
+      targetField.append(targetInput);
+      targetField.append(
+        estimateEl(
+          "small",
+          "",
+          `目标 ${formatPoints(Math.round(Number(product.target_carton || 0)))} 条`
+        )
+      );
+      row.append(targetField);
+
+      let metricClass = "estimate-product-metric";
+      let demandText = "—";
+      let demandHint = "未测算";
+      if (!product.enabled) {
+        demandText = "未启用";
+        demandHint = "不参与测算";
+      } else if (result) {
+        demandText = `${formatEstimateBox(result.demand_box)} 箱`;
+        const achievement =
+          result.target_achievement === null ||
+          result.target_achievement === undefined
+            ? "未设目标"
+            : `达成 ${formatShare(result.target_achievement)}`;
+        demandHint = `${formatPoints(result.demand_units)} 条 · ${achievement}`;
+        if (result.target_carton > 0) {
+          if (result.demand_units > result.target_carton + 0.001) {
+            metricClass += " is-bad";
+          } else if (result.target_achievement < 90) {
+            metricClass += " is-warn";
+          } else {
+            metricClass += " is-good";
+          }
+        }
+      }
+      const demandBox = estimateEl("div", metricClass);
+      demandBox.append(estimateEl("strong", "", demandText));
+      demandBox.append(estimateEl("small", "", demandHint));
+      row.append(demandBox);
+
+      const matchButton = estimateEl(
+        "button",
+        `estimate-match-badge is-${product.match_status || "not_found"}`,
+        `${ESTIMATE_MATCH_LABELS[product.match_status] || "未匹配"}`
+      );
+      matchButton.type = "button";
+      matchButton.title = `${product.match_note || ""}${product.inventory_code ? `（库存编码 ${product.inventory_code}）` : ""}，点击手工指定库存编码`;
+      matchButton.disabled = readOnly;
+      matchButton.addEventListener("click", () =>
+        changeEstimateInventoryCode(product)
+      );
+      row.append(matchButton);
+
+      const actions = estimateEl("div", "estimate-row-actions");
+      const enableInput = document.createElement("input");
+      enableInput.type = "checkbox";
+      enableInput.checked = Boolean(product.enabled);
+      enableInput.disabled = readOnly;
+      enableInput.title = "是否参与测算";
+      enableInput.addEventListener("change", () => {
+        pushEstimateUndo();
+        product.enabled = enableInput.checked;
+        markEstimateDirty();
+        renderEstimateProducts();
+        renderEstimateMatrix();
+        recalculateEstimate();
+      });
+      actions.append(enableInput);
+      const upButton = estimateEl("button", "", "↑");
+      upButton.type = "button";
+      upButton.disabled = readOnly || index === 0;
+      upButton.title = "上移优先级";
+      upButton.addEventListener("click", () => {
+        if (index > 0) {
+          reorderEstimateProduct(product.id, products[index - 1].id);
+        }
+      });
+      const downButton = estimateEl("button", "", "↓");
+      downButton.type = "button";
+      downButton.disabled = readOnly || index === products.length - 1;
+      downButton.title = "下移优先级";
+      downButton.addEventListener("click", () => {
+        if (index < products.length - 1) {
+          reorderEstimateProduct(product.id, products[index + 1].id);
+        }
+      });
+      actions.append(upButton, downButton);
+      row.append(actions);
+
+      els.estimateProducts.append(row);
+    });
+  }
+
+  function reorderEstimateProduct(sourceId, targetId) {
+    if (estimateReadOnly()) {
+      return;
+    }
+    const list = estimateOrderedProducts(true);
+    const from = list.findIndex((item) => Number(item.id) === Number(sourceId));
+    const to = list.findIndex((item) => Number(item.id) === Number(targetId));
+    if (from < 0 || to < 0 || from === to) {
+      return;
+    }
+    pushEstimateUndo();
+    const [moved] = list.splice(from, 1);
+    list.splice(to, 0, moved);
+    list.forEach((item, index) => {
+      item.priority = index + 1;
+      item.sort_order = index + 1;
+    });
+    estimateState.detail.products = list;
+    markEstimateDirty();
+    renderEstimateProducts();
+    renderEstimateMatrix();
+    recalculateEstimate();
+  }
+
+  async function changeEstimateInventoryCode(product) {
+    if (estimateReadOnly()) {
+      return;
+    }
+    const value = window.prompt(
+      "请输入库存卷烟编码（9 位）；留空表示恢复自动匹配：",
+      product.inventory_code || ""
+    );
+    if (value === null) {
+      return;
+    }
+    pushEstimateUndo();
+    product.inventory_code = value.trim();
+    estimateState.dirty = true;
+    await saveEstimate({ silent: true, message: "库存编码已更新" });
+  }
+
+  function renderEstimateMatrix() {
+    els.estimateMatrixWrap.replaceChildren();
+    if (!estimateState.detail) {
+      return;
+    }
+    const products = estimateOrderedProducts(false);
+    const tiers = estimateState.detail.tiers || [];
+    if (!products.length || !tiers.length) {
+      els.estimateMatrixWrap.append(
+        estimateEl("div", "estimate-empty", "请先启用商品并配置积分区间")
+      );
+      return;
+    }
+    const readOnly = estimateReadOnly();
+    const table = estimateEl("table", "estimate-matrix");
+
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    const corner = estimateEl("th", "sticky-col", "积分段 / 客户");
+    headRow.append(corner);
+    for (const product of products) {
+      const th = estimateEl("th", "estimate-product-col");
+      th.dataset.productId = String(product.id);
+      const head = estimateEl("div", "estimate-product-head");
+      const title = estimateEl("strong", "", product.name);
+      title.title = product.name;
+      head.append(title);
+      head.append(
+        estimateEl(
+          "small",
+          "",
+          `${product.points} 分 · 库存 ${formatEstimateBox(product.stock_box)} 箱`
+        )
+      );
+      th.append(head);
+      headRow.append(th);
+    }
+    headRow.append(estimateEl("th", "estimate-guard-cell", "末位保底"));
+    thead.append(headRow);
+    table.append(thead);
+
+    const tbody = document.createElement("tbody");
+    tiers.forEach((tier, tierIndex) => {
+      const tierResult = estimateTierResult(tier.seq);
+      const row = document.createElement("tr");
+      const tierCellTd = estimateEl("td", "sticky-col");
+      const tierCell = estimateEl("div", "estimate-tier-cell");
+      tierCell.title = "点击查看该积分段汇总明细";
+      tierCell.append(estimateEl("strong", "", tier.label));
+      tierCell.append(
+        estimateEl(
+          "small",
+          "",
+          `${formatPoints(tierResult?.customer_count ?? 0)} 户 · ${formatPoints(tierResult?.total_points ?? 0)} 分`
+        )
+      );
+      tierCell.addEventListener("click", () => {
+        estimateState.activeTab = "tiers";
+        estimateState.expandedTiers.add(tier.seq);
+        renderEstimateTab();
+      });
+      tierCellTd.append(tierCell);
+      row.append(tierCellTd);
+
+      for (const product of products) {
+        const td = estimateEl("td");
+        td.dataset.capProductId = String(product.id);
+        td.dataset.capTierSeq = String(tier.seq);
+        const input = document.createElement("input");
+        input.type = "number";
+        input.min = "0";
+        input.step = "1";
+        input.className = "estimate-cap-input";
+        input.value = String(
+          Number(product.caps?.[tierIndex] ?? 0)
+        );
+        input.disabled = readOnly;
+        input.dataset.capInput = "true";
+        input.dataset.productId = String(product.id);
+        input.dataset.tierSeq = String(tier.seq);
+        input.addEventListener("focus", () => {
+          if (!input.dataset.undoPushed) {
+            pushEstimateUndo();
+            input.dataset.undoPushed = "1";
+          }
+          input.select();
+        });
+        input.addEventListener("input", () => {
+          const raw = input.value.trim();
+          const value = Number(raw);
+          const invalid =
+            raw === "" || !Number.isInteger(value) || value < 0;
+          input.classList.toggle("is-invalid", invalid);
+          if (invalid) {
+            return;
+          }
+          product.caps = product.caps || [];
+          product.caps[tierIndex] = value;
+          markEstimateDirty();
+          recalculateEstimate();
+        });
+        input.addEventListener("blur", () => {
+          delete input.dataset.undoPushed;
+          if (input.value.trim() === "") {
+            input.value = "0";
+            product.caps[tierIndex] = 0;
+            input.classList.remove("is-invalid");
+            markEstimateDirty();
+            recalculateEstimate();
+          }
+        });
+        input.addEventListener("keydown", (event) => {
+          if (event.key !== "Enter") {
+            return;
+          }
+          event.preventDefault();
+          const direction = event.shiftKey ? -1 : 1;
+          const rows = Array.from(
+            els.estimateMatrixWrap.querySelectorAll(
+              `input[data-product-id="${product.id}"]`
+            )
+          );
+          const index = rows.indexOf(input);
+          const next = rows[index + direction];
+          if (next) {
+            next.focus();
+          }
+        });
+        td.append(input);
+        row.append(td);
+      }
+
+      const guardTd = estimateEl("td", "estimate-guard-cell");
+      guardTd.dataset.guardTier = String(tier.seq);
+      row.append(guardTd);
+      tbody.append(row);
+    });
+    table.append(tbody);
+
+    const tfoot = document.createElement("tfoot");
+    const footDefinitions = [
+      { key: "demand_units", label: "预计需求（条）" },
+      { key: "demand_box", label: "预计需求（箱）" },
+      { key: "stock_box", label: "库存（箱）" },
+      { key: "target_box", label: "目标（箱）" },
+    ];
+    for (const definition of footDefinitions) {
+      const row = document.createElement("tr");
+      row.append(estimateEl("td", "sticky-col", definition.label));
+      for (const product of products) {
+        const td = estimateEl("td");
+        td.dataset.matrixFoot = definition.key;
+        td.dataset.productId = String(product.id);
+        row.append(td);
+      }
+      row.append(estimateEl("td", "estimate-guard-cell", ""));
+      tfoot.append(row);
+    }
+    table.append(tfoot);
+    els.estimateMatrixWrap.append(table);
+    updateEstimateMatrixComputed();
+  }
+
+  function updateEstimateMatrixComputed() {
+    if (!estimateState.detail || !estimateState.result) {
+      return;
+    }
+    const products = estimateOrderedProducts(false);
+    const maxCaps = new Map();
+    for (const product of products) {
+      const caps = product.caps || [];
+      maxCaps.set(
+        Number(product.id),
+        Math.max(1, ...caps.map((value) => Number(value || 0)))
+      );
+    }
+    for (const product of products) {
+      const productId = Number(product.id);
+      const result = estimateProductResult(productId);
+      const maxCap = maxCaps.get(productId) || 1;
+      for (const tier of estimateState.detail.tiers || []) {
+        const cell = els.estimateMatrixWrap.querySelector(
+          `td[data-cap-product-id="${productId}"][data-cap-tier-seq="${tier.seq}"]`
+        );
+        if (!cell) {
+          continue;
+        }
+        const input = cell.querySelector("input");
+        const cap = Number(input?.value || 0);
+        cell.classList.remove("cap-heat-1", "cap-heat-2", "cap-heat-3");
+        if (cap > 0) {
+          const ratio = cap / maxCap;
+          if (ratio > 0.66) {
+            cell.classList.add("cap-heat-3");
+          } else if (ratio > 0.33) {
+            cell.classList.add("cap-heat-2");
+          } else {
+            cell.classList.add("cap-heat-1");
+          }
+        }
+        const tierProduct = estimateTierProductResult(tier.seq, productId);
+        if (input) {
+          input.title =
+            `单户政策使用积分：${formatPoints((product.points || 0) * cap)} 分` +
+            `\n段内需求：${formatPoints(tierProduct?.demand_units ?? 0)} 条` +
+            `\n段内使用积分：${formatPoints(tierProduct?.used_points ?? 0)} 分`;
+        }
+      }
+    }
+    for (const cell of els.estimateMatrixWrap.querySelectorAll(
+      "[data-matrix-foot]"
+    )) {
+      const key = cell.dataset.matrixFoot;
+      const productId = Number(cell.dataset.productId);
+      const result = estimateProductResult(productId);
+      const product = estimateProductById(productId);
+      let value = "";
+      if (result) {
+        if (key === "demand_units") {
+          value = formatPoints(result.demand_units);
+        } else if (key === "demand_box") {
+          value = formatEstimateBox(result.demand_box);
+        } else if (key === "stock_box") {
+          value = formatEstimateBox(result.stock_box);
+        } else if (key === "target_box") {
+          value = formatEstimateBox(result.target_box);
+        }
+      } else if (product) {
+        if (key === "stock_box") {
+          value = formatEstimateBox(product.stock_box);
+        } else if (key === "target_box") {
+          value = formatEstimateBox(product.target_box);
+        } else {
+          value = "0";
+        }
+      }
+      cell.textContent = value;
+      if (key === "demand_box" && result && result.target_box > 0) {
+        cell.style.color =
+          result.demand_units > result.target_carton + 0.001
+            ? "var(--red)"
+            : result.target_achievement >= 90
+              ? "var(--green)"
+              : "var(--amber)";
+      }
+    }
+    for (const cell of els.estimateMatrixWrap.querySelectorAll(
+      "[data-guard-tier]"
+    )) {
+      const tier = estimateTierResult(Number(cell.dataset.guardTier));
+      if (!tier) {
+        continue;
+      }
+      const tag = estimateEl(
+        "span",
+        `estimate-guard-tag ${tier.last_guard_ok ? "ok" : "bad"}`,
+        `${tier.last_guard_ok ? "保底达标" : "保底不足"} ${tier.last_retention_rate}%`
+      );
+      tag.title =
+        `末位商品初始可兑潜力：${formatPoints(tier.last_base_potential)} 条\n` +
+        `扣除前序商品后可兑潜力：${formatPoints(tier.last_before_potential)} 条\n` +
+        `保底要求：至少 ${formatPoints(tier.last_guard_required)} 条`;
+      cell.replaceChildren(tag);
+    }
+  }
+
+  function renderEstimatePresetList() {
+    if (!els.estimatePresetList) {
+      return;
+    }
+    els.estimatePresetList.replaceChildren();
+    const disabled =
+      !estimateState.detail ||
+      estimateReadOnly() ||
+      estimateState.presetLoading ||
+      estimateState.saving;
+    for (const preset of ESTIMATE_PRESETS) {
+      const card = estimateEl("div", "estimate-preset-card");
+      card.append(estimateEl("strong", "", preset.label));
+      card.append(estimateEl("p", "", preset.desc));
+      const button = estimateEl(
+        "button",
+        "btn btn-ghost btn-small",
+        estimateState.presetLoading ? "正在生成…" : "生成预览"
+      );
+      button.type = "button";
+      button.disabled = disabled;
+      button.addEventListener("click", () => runEstimatePreset(preset.key));
+      card.append(button);
+      els.estimatePresetList.append(card);
+    }
+  }
+
+  function renderEstimateGuardInputs() {
+    const guard = estimateState.detail?.guard || {
+      retention_ratio: 0.25,
+      min_units: 1,
+    };
+    if (els.estimateGuardRatio) {
+      els.estimateGuardRatio.value = String(
+        Math.round(Number(guard.retention_ratio || 0) * 100)
+      );
+    }
+    if (els.estimateGuardMin) {
+      els.estimateGuardMin.value = String(Number(guard.min_units || 0));
+    }
+    updateEstimateControls();
+  }
+
+  function renderEstimateNotice() {
+    if (!els.estimateNotice) {
+      return;
+    }
+    els.estimateNotice.replaceChildren();
+    els.estimateNotice.append(
+      estimateEl(
+        "div",
+        "estimate-notice-item is-info",
+        "测算按优先级顺序依次兑换。实际客户可能跳过前序商品、只兑换目标商品，因此结果仅代表理想顺序情景。"
+      )
+    );
+    const guard = estimateState.detail?.guard;
+    if (guard) {
+      els.estimateNotice.append(
+        estimateEl(
+          "div",
+          "estimate-notice-item",
+          `末位保底口径：每段至少保留初始末位可兑潜力的 ${(Number(guard.retention_ratio || 0) * 100).toFixed(0)}%，且不少于 ${guard.min_units} 条。`
+        )
+      );
+    }
+    const warnings = estimateState.result?.warnings || [];
+    if (!warnings.length) {
+      els.estimateNotice.append(
+        estimateEl("div", "estimate-notice-item is-info", "当前暂无异常预警。")
+      );
+      return;
+    }
+    for (const warning of warnings) {
+      els.estimateNotice.append(
+        estimateEl(
+          "div",
+          `estimate-notice-item is-${warning.level || "info"}`,
+          warning.message
+        )
+      );
+    }
+  }
+
+  function updateEstimateScenarioSummary(detail) {
+    if (!detail) {
+      return;
+    }
+    const entry = estimateState.scenarios.find(
+      (item) => Number(item.id) === Number(detail.id)
+    );
+    if (entry) {
+      entry.name = detail.name;
+      entry.status = detail.status;
+      entry.revision = detail.revision;
+      entry.updated_at = detail.updated_at;
+    }
+  }
+
+  function renderEstimateAll() {
+    renderEstimateHeader();
+    renderEstimateEmptyState();
+    renderEstimateSummary();
+    renderEstimateProducts();
+    renderEstimateMatrix();
+    renderEstimatePresetList();
+    renderEstimateGuardInputs();
+    renderEstimateNotice();
+    renderEstimateTab();
+    updateEstimateControls();
+  }
+
+  function scheduleEstimateRecalc() {
+    if (estimateState.calcTimer) {
+      clearTimeout(estimateState.calcTimer);
+    }
+    estimateState.calcTimer = setTimeout(() => {
+      estimateState.calcTimer = null;
+      recalculateEstimate(true);
+    }, 280);
+  }
+
+  async function recalculateEstimate(immediate = false) {
+    const detail = estimateState.detail;
+    if (!detail) {
+      return;
+    }
+    if (!immediate) {
+      scheduleEstimateRecalc();
+      return;
+    }
+    const seq = ++estimateState.calcSeq;
+    estimateState.calculating = true;
+    updateEstimateCalcState();
+    try {
+      const result = await api(
+        `/api/point-estimate/scenarios/${detail.id}/calculate`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(estimateConfigPayload()),
+        }
+      );
+      if (
+        seq !== estimateState.calcSeq ||
+        state.module !== "estimate" ||
+        Number(estimateState.detail?.id) !== Number(detail.id)
+      ) {
+        return;
+      }
+      estimateState.result = result;
+      estimateState.calculating = false;
+      renderEstimateSummary();
+      renderEstimateProducts();
+      updateEstimateMatrixComputed();
+      renderEstimateNotice();
+      renderEstimateTab();
+      updateEstimateCalcState();
+      updateEstimateControls();
+      if (estimateState.activeTab === "customers") {
+        loadEstimateCustomers();
+      }
+    } catch (error) {
+      estimateState.calculating = false;
+      updateEstimateCalcState();
+      toast(error.message, "error", 5200);
+    }
+  }
+
+  async function loadEstimateContext(cycleId = null, preferredScenarioId = null) {
+    const seq = ++estimateState.contextSeq;
+    try {
+      const params = new URLSearchParams();
+      if (cycleId) {
+        params.set("cycle_id", String(cycleId));
+      }
+      const query = params.toString();
+      const context = await api(
+        `/api/point-estimate/context${query ? `?${query}` : ""}`
+      );
+      if (seq !== estimateState.contextSeq || state.module !== "estimate") {
+        return;
+      }
+      estimateState.context = context;
+      estimateState.cycles = context.cycles || [];
+      if (context.cycle?.id) {
+        estimateState.cycleId = context.cycle.id;
+      } else {
+        estimateState.cycleId = null;
+      }
+      estimateState.scenarios = context.scenarios || [];
+      let targetScenarioId = preferredScenarioId;
+      if (!targetScenarioId && estimateState.scenarios.length) {
+        targetScenarioId = estimateState.scenarios[0].id;
+      }
+      if (targetScenarioId) {
+        await loadEstimateScenario(targetScenarioId);
+      } else {
+        estimateState.detail = null;
+        estimateState.result = null;
+        estimateState.dirty = false;
+        estimateState.undoStack = [];
+        estimateState.preset = null;
+        renderEstimateAll();
+      }
+    } catch (error) {
+      if (seq === estimateState.contextSeq) {
+        toast(error.message, "error", 5600);
+        estimateState.detail = null;
+        estimateState.result = null;
+        renderEstimateAll();
+      }
+    }
+  }
+
+  async function loadEstimateScenario(scenarioId) {
+    try {
+      const detail = await api(
+        `/api/point-estimate/scenarios/${scenarioId}`
+      );
+      if (state.module !== "estimate") {
+        return;
+      }
+      estimateState.detail = detail;
+      estimateState.detail.guard = detail.guard || {
+        retention_ratio: 0.25,
+        min_units: 1,
+      };
+      estimateState.result = null;
+      estimateState.dirty = false;
+      estimateState.undoStack = [];
+      estimateState.preset = null;
+      estimateState.activeTab = "products";
+      estimateState.expandedTiers = new Set();
+      estimateState.customers = {
+        ...estimateState.customers,
+        search: "",
+        tierSeq: "",
+        district: "",
+        status: "all",
+        page: 1,
+        pageSize: estimateState.customers.pageSize || 50,
+        data: null,
+        loading: false,
+        searchTimer: null,
+      };
+      renderEstimateAll();
+      await recalculateEstimate(true);
+    } catch (error) {
+      toast(error.message, "error", 5600);
+    }
+  }
+
+  async function createEstimateScenario() {
+    if (!estimateState.context?.can_create) {
+      toast("当前周期数据源尚未就绪，无法新建方案", "error", 4200);
+      return;
+    }
+    try {
+      const detail = await api("/api/point-estimate/scenarios", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cycle_id: estimateState.cycleId,
+          name: `${estimateState.context?.cycle?.label || ""} 积分测算`,
+        }),
+      });
+      await loadEstimateContext(detail.cycle_id, detail.id);
+      toast(`已新建方案「${detail.name}」`, "success", 3600);
+    } catch (error) {
+      toast(error.message, "error", 5600);
+    }
+  }
+
+  async function saveEstimate(options = {}) {
+    const detail = estimateState.detail;
+    if (!detail || estimateState.saving || estimateReadOnly()) {
+      if (estimateReadOnly() && !options.silent) {
+        toast("已定稿方案只读，请先复制方案再修改", "error", 4200);
+      }
+      return false;
+    }
+    estimateState.saving = true;
+    updateEstimateControls();
+    try {
+      const payload = estimateConfigPayload();
+      payload.name =
+        els.estimateNameInput?.value.trim() || detail.name || "积分测算方案";
+      payload.base_revision = detail.revision;
+      const saved = await api(
+        `/api/point-estimate/scenarios/${detail.id}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
+      estimateState.detail = saved;
+      estimateState.detail.guard = saved.guard || {
+        retention_ratio: 0.25,
+        min_units: 1,
+      };
+      updateEstimateScenarioSummary(saved);
+      estimateState.dirty = false;
+      estimateState.undoStack = [];
+      renderEstimateHeader();
+      renderEstimateProducts();
+      renderEstimateMatrix();
+      renderEstimateGuardInputs();
+      updateEstimateControls();
+      await recalculateEstimate(true);
+      if (!options.silent || options.message) {
+        toast(
+          options.message || `方案已保存（第 ${saved.revision} 版）`,
+          "success",
+          3600
+        );
+      }
+      return true;
+    } catch (error) {
+      toast(error.message, "error", 6200);
+      return false;
+    } finally {
+      estimateState.saving = false;
+      updateEstimateControls();
+    }
+  }
+
+  function confirmEstimateScenario() {
+    const detail = estimateState.detail;
+    if (!detail) {
+      return;
+    }
+    openConfirm({
+      title: "定稿积分测算方案",
+      text: `定稿后方案「${detail.name}」将只读，不能继续修改上限；需要调整时可复制方案。`,
+      confirmLabel: "确认定稿",
+      danger: false,
+      action: async () => {
+        try {
+          if (estimateState.dirty) {
+            const saved = await saveEstimate({ silent: true });
+            if (!saved) {
+              return;
+            }
+          }
+          const confirmed = await api(
+            `/api/point-estimate/scenarios/${detail.id}/confirm`,
+            { method: "POST" }
+          );
+          estimateState.detail = confirmed;
+          estimateState.detail.guard = confirmed.guard || {
+            retention_ratio: 0.25,
+            min_units: 1,
+          };
+          updateEstimateScenarioSummary(confirmed);
+          estimateState.dirty = false;
+          renderEstimateAll();
+          toast("方案已定稿，当前为只读状态", "success", 3800);
+        } catch (error) {
+          toast(error.message, "error", 5600);
+        }
+      },
+    });
+  }
+
+  async function duplicateEstimateScenario() {
+    const detail = estimateState.detail;
+    if (!detail) {
+      return;
+    }
+    try {
+      const created = await api(
+        `/api/point-estimate/scenarios/${detail.id}/duplicate`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: `${detail.name} 副本` }),
+        }
+      );
+      await loadEstimateContext(created.cycle_id, created.id);
+      toast("已复制方案", "success", 3200);
+    } catch (error) {
+      toast(error.message, "error", 5600);
+    }
+  }
+
+  function deleteEstimateScenario() {
+    const detail = estimateState.detail;
+    if (!detail) {
+      return;
+    }
+    openConfirm({
+      title: "删除积分测算方案",
+      text: `将删除方案「${detail.name}」及其上限矩阵，删除后无法恢复。`,
+      confirmLabel: "确认删除",
+      danger: true,
+      action: async () => {
+        try {
+          await api(`/api/point-estimate/scenarios/${detail.id}`, {
+            method: "DELETE",
+          });
+          estimateState.detail = null;
+          estimateState.result = null;
+          estimateState.dirty = false;
+          await loadEstimateContext(estimateState.cycleId);
+          toast("方案已删除", "success", 3200);
+        } catch (error) {
+          toast(error.message, "error", 5600);
+        }
+      },
+    });
+  }
+
+  async function refreshEstimateSource() {
+    const detail = estimateState.detail;
+    if (!detail) {
+      return;
+    }
+    try {
+      const updated = await api(
+        `/api/point-estimate/scenarios/${detail.id}/refresh-source`,
+        { method: "POST" }
+      );
+      estimateState.detail = updated;
+      estimateState.detail.guard = updated.guard || {
+        retention_ratio: 0.25,
+        min_units: 1,
+      };
+      updateEstimateScenarioSummary(updated);
+      estimateState.dirty = false;
+      estimateState.undoStack = [];
+      renderEstimateAll();
+      await recalculateEstimate(true);
+      toast("已按当前周期最新数据源刷新方案", "success", 3800);
+    } catch (error) {
+      toast(error.message, "error", 5600);
+    }
+  }
+
+  function syncEstimatePriority() {
+    const detail = estimateState.detail;
+    if (!detail) {
+      return;
+    }
+    openConfirm({
+      title: "同步优先级回激励商品积分",
+      text: "将把当前方案中已启用商品的优先级顺序写入对应激励期的优先级与排序字段。",
+      confirmLabel: "确认同步",
+      danger: false,
+      action: async () => {
+        try {
+          if (estimateState.dirty) {
+            const saved = await saveEstimate({ silent: true });
+            if (!saved) {
+              return;
+            }
+          }
+          const updated = await api(
+            `/api/point-estimate/scenarios/${detail.id}/sync-priority`,
+            { method: "POST" }
+          );
+          estimateState.detail = updated;
+          estimateState.detail.guard = updated.guard || {
+            retention_ratio: 0.25,
+            min_units: 1,
+          };
+          updateEstimateScenarioSummary(updated);
+          estimateState.dirty = false;
+          renderEstimateAll();
+          toast("优先级已同步回激励商品积分", "success", 3800);
+        } catch (error) {
+          toast(error.message, "error", 5600);
+        }
+      },
+    });
+  }
+
+  async function exportEstimateScenario() {
+    const detail = estimateState.detail;
+    if (!detail) {
+      return;
+    }
+    if (estimateState.dirty) {
+      const saved = await saveEstimate({ silent: true });
+      if (!saved) {
+        return;
+      }
+    }
+    window.location.href = `/api/point-estimate/scenarios/${detail.id}/export`;
+    toast("正在生成积分测算 Excel 文件…", "success", 3200);
+  }
+
+  function undoEstimate() {
+    const snapshotText = estimateState.undoStack.pop();
+    if (!snapshotText || !estimateState.detail) {
+      return;
+    }
+    try {
+      const snapshot = JSON.parse(snapshotText);
+      const productMap = new Map(
+        (estimateState.detail.products || []).map((product) => [
+          Number(product.id),
+          product,
+        ])
+      );
+      for (const item of snapshot.products || []) {
+        const product = productMap.get(Number(item.id));
+        if (!product) {
+          continue;
+        }
+        Object.assign(product, item);
+      }
+      estimateState.detail.guard = snapshot.guard || estimateState.detail.guard;
+      if (snapshot.name !== undefined) {
+        estimateState.detail.name = snapshot.name;
+        if (els.estimateNameInput) {
+          els.estimateNameInput.value = snapshot.name;
+        }
+      }
+      estimateState.detail.products = estimateOrderedProducts(true);
+      estimateState.dirty = true;
+      renderEstimateProducts();
+      renderEstimateMatrix();
+      renderEstimateGuardInputs();
+      updateEstimateControls();
+      recalculateEstimate();
+    } catch {
+      /* ignore invalid snapshot */
+    }
+  }
+
+  function clearEstimateCaps() {
+    if (!estimateState.detail || estimateReadOnly()) {
+      return;
+    }
+    openConfirm({
+      title: "清空上限矩阵",
+      text: "将把当前方案所有商品、所有积分段的兑换上限清零。",
+      confirmLabel: "确认清空",
+      danger: true,
+      action: () => {
+        pushEstimateUndo();
+        for (const product of estimateState.detail.products || []) {
+          product.caps = (product.caps || []).map(() => 0);
+        }
+        markEstimateDirty();
+        renderEstimateMatrix();
+        recalculateEstimate();
+      },
+    });
+  }
+
+  async function runEstimatePreset(presetKey) {
+    const detail = estimateState.detail;
+    if (!detail || estimateState.presetLoading || estimateReadOnly()) {
+      return;
+    }
+    estimateState.presetLoading = true;
+    renderEstimatePresetList();
+    updateEstimateControls();
+    try {
+      const preset = await api(
+        `/api/point-estimate/scenarios/${detail.id}/presets/${presetKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(estimateConfigPayload()),
+        }
+      );
+      estimateState.preset = preset;
+      showEstimatePresetModal(preset);
+    } catch (error) {
+      toast(error.message, "error", 5600);
+    } finally {
+      estimateState.presetLoading = false;
+      renderEstimatePresetList();
+      updateEstimateControls();
+    }
+  }
+
+  function showEstimatePresetModal(preset) {
+    els.estimatePresetTitle.textContent = `${preset.label} · 候选预览`;
+    els.estimatePresetDesc.textContent = preset.note || preset.description || "";
+    els.estimatePresetSummary.replaceChildren();
+    const summary = preset.result?.summary || {};
+    const guardOk = (preset.result?.tiers || []).every(
+      (tier) => tier.last_guard_ok
+    );
+    const metrics = [
+      ["预计需求", `${formatEstimateBox(summary.total_demand_box)} 箱`],
+      ["目标合计", `${formatEstimateBox(summary.total_target_box)} 箱`],
+      [
+        "目标达成率",
+        summary.target_achievement === null ||
+        summary.target_achievement === undefined
+          ? "—"
+          : formatShare(summary.target_achievement),
+      ],
+      ["预计使用积分", formatPoints(summary.total_used_points)],
+      ["剩余积分", formatPoints(summary.remaining_points)],
+      ["使用率", formatShare(summary.usage_rate)],
+      ["末位保底", guardOk ? "全部达标" : "存在不足"],
+      ["上限变更格数", `${preset.change_count ?? 0} 格`],
+    ];
+    for (const [label, value] of metrics) {
+      const box = estimateEl("div", "preset-metric");
+      box.append(estimateEl("span", "", label));
+      box.append(estimateEl("strong", "", value));
+      els.estimatePresetSummary.append(box);
+    }
+    els.estimatePresetChanges.replaceChildren();
+    const table = estimateEl("table", "estimate-table");
+    const head = estimateEl("thead");
+    const headRow = document.createElement("tr");
+    for (const label of [
+      "商品",
+      "上限变更明细（当前 → 候选）",
+      "候选上限（按积分段）",
+      "预计需求（箱）",
+      "目标达成率",
+    ]) {
+      headRow.append(estimateEl("th", "", label));
+    }
+    head.append(headRow);
+    table.append(head);
+    const body = estimateEl("tbody");
+    const productResults = new Map(
+      (preset.result?.products || []).map((item) => [
+        Number(item.id),
+        item,
+      ])
+    );
+    for (const item of preset.caps || []) {
+      const product = estimateProductById(item.product_id);
+      const currentCaps = product?.caps || [];
+      const nextCaps = item.caps || [];
+      const tiers = estimateState.detail?.tiers || [];
+      const changed = tiers
+        .map((tier, index) => {
+          const before = Number(currentCaps[index] || 0);
+          const after = Number(nextCaps[index] || 0);
+          if (before === after) {
+            return null;
+          }
+          return `${tier.label}：${before} → ${after}`;
+        })
+        .filter(Boolean);
+      const result = productResults.get(Number(item.product_id));
+      const row = document.createElement("tr");
+      row.append(estimateEl("td", "", product?.name || item.name || "—"));
+      row.append(
+        estimateEl(
+          "td",
+          "",
+          changed.length ? changed.join("；") : "无变化"
+        )
+      );
+      row.append(estimateEl("td", "", nextCaps.join(" / ")));
+      row.append(
+        estimateEl("td", "num", result ? formatEstimateBox(result.demand_box) : "—")
+      );
+      row.append(
+        estimateEl(
+          "td",
+          "num",
+          result && result.target_achievement !== null && result.target_achievement !== undefined
+            ? formatShare(result.target_achievement)
+            : "—"
+        )
+      );
+      body.append(row);
+    }
+    table.append(body);
+    els.estimatePresetChanges.append(table);
+    els.estimatePresetOverlay.classList.remove("hidden");
+  }
+
+  function applyEstimatePreset() {
+    const preset = estimateState.preset;
+    if (!preset || !estimateState.detail) {
+      return;
+    }
+    pushEstimateUndo();
+    estimateState.detail.guard = { ...preset.guard };
+    for (const item of preset.caps || []) {
+      const product = estimateProductById(item.product_id);
+      if (product) {
+        product.caps = [...(item.caps || [])];
+      }
+    }
+    markEstimateDirty();
+    closeEstimatePresetModal();
+    renderEstimateGuardInputs();
+    renderEstimateProducts();
+    renderEstimateMatrix();
+    recalculateEstimate();
+    toast("已应用预设为草稿，可继续手工微调后保存", "success", 4200);
+  }
+
+  function renderEstimateTab() {
+    for (const button of els.estimateTabs || []) {
+      const active = button.dataset.estimateTab === estimateState.activeTab;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", active ? "true" : "false");
+    }
+    if (!estimateState.detail) {
+      els.estimateTabContent.replaceChildren();
+      return;
+    }
+    if (estimateState.activeTab === "customers") {
+      renderEstimateCustomersTab();
+      return;
+    }
+    if (estimateState.activeTab === "tiers") {
+      renderEstimateTiersTab();
+      return;
+    }
+    if (estimateState.activeTab === "warnings") {
+      renderEstimateWarningsTab();
+      return;
+    }
+    renderEstimateProductsTab();
+  }
+
+  function renderEstimateProductsTab() {
+    els.estimateTabContent.replaceChildren();
+    const products = estimateState.result?.products || [];
+    if (!products.length) {
+      els.estimateTabContent.append(
+        estimateEl("div", "estimate-empty", "暂无商品测算结果")
+      );
+      return;
+    }
+    const scroll = estimateEl("div", "estimate-table-scroll");
+    const table = estimateEl("table", "estimate-table");
+    const head = estimateEl("thead");
+    const headerRow = document.createElement("tr");
+    const columns = [
+      "优先级",
+      "商品名称",
+      "本期积分",
+      "库存（箱/条）",
+      "目标（箱）",
+      "预计需求（条）",
+      "预计需求（箱）",
+      "目标达成率",
+      "与目标差（箱）",
+      "与库存差（箱）",
+      "使用积分",
+      "使用积分占比",
+      "独立需求（箱）",
+      "匹配状态",
+    ];
+    for (const label of columns) {
+      headerRow.append(estimateEl("th", "", label));
+    }
+    head.append(headerRow);
+    table.append(head);
+    const body = estimateEl("tbody");
+    for (const product of products) {
+      const row = document.createElement("tr");
+      row.append(estimateEl("td", "", product.priority_rank));
+      row.append(estimateEl("td", "", product.name));
+      row.append(estimateEl("td", "num", formatPoints(product.points)));
+      row.append(
+        estimateEl(
+          "td",
+          "num",
+          `${formatEstimateBox(product.stock_box)} / ${formatPoints(Math.round(product.stock_carton))}`
+        )
+      );
+      row.append(
+        estimateEl("td", "num", formatEstimateBox(product.target_box))
+      );
+      row.append(estimateEl("td", "num", formatPoints(product.demand_units)));
+      row.append(
+        estimateEl("td", "num", formatEstimateBox(product.demand_box))
+      );
+      row.append(
+        estimateEl(
+          "td",
+          "num",
+          product.target_achievement === null ||
+            product.target_achievement === undefined
+            ? "—"
+            : formatShare(product.target_achievement)
+        )
+      );
+      row.append(
+        estimateEl(
+          "td",
+          "num",
+          formatEstimateSignedBox(product.gap_target_box)
+        )
+      );
+      row.append(
+        estimateEl("td", "num", formatEstimateSignedBox(product.gap_stock_box))
+      );
+      row.append(
+        estimateEl("td", "num", formatPoints(product.used_points))
+      );
+      row.append(
+        estimateEl("td", "num", formatShare(product.used_share))
+      );
+      row.append(
+        estimateEl(
+          "td",
+          "num",
+          formatEstimateBox(product.standalone_demand_box)
+        )
+      );
+      row.append(
+        estimateEl(
+          "td",
+          "",
+          ESTIMATE_MATCH_LABELS[product.match_status] || product.match_status || "—"
+        )
+      );
+      body.append(row);
+    }
+    table.append(body);
+    scroll.append(table);
+    els.estimateTabContent.append(scroll);
+  }
+
+  function renderEstimateTiersTab() {
+    els.estimateTabContent.replaceChildren();
+    const tiers = estimateState.result?.tiers || [];
+    const products = estimateState.result?.products || [];
+    if (!tiers.length) {
+      els.estimateTabContent.append(
+        estimateEl("div", "estimate-empty", "暂无积分段测算结果")
+      );
+      return;
+    }
+    const scroll = estimateEl("div", "estimate-table-scroll");
+    const table = estimateEl("table", "estimate-table");
+    const head = estimateEl("thead");
+    const headerRow = document.createElement("tr");
+    const columns = [
+      "积分段",
+      "客户数",
+      "总积分",
+      "户均积分",
+      "预计使用积分",
+      "剩余总积分",
+      "使用率",
+      "剩余占比",
+      "单户累计上限（政策）",
+      "末位初始潜力",
+      "末位剩余潜力",
+      "末位保留率",
+      "保底状态",
+    ];
+    for (const label of columns) {
+      headerRow.append(estimateEl("th", "", label));
+    }
+    head.append(headerRow);
+    table.append(head);
+    const body = estimateEl("tbody");
+    for (const tier of tiers) {
+      const expanded = estimateState.expandedTiers.has(tier.seq);
+      const row = document.createElement("tr");
+      row.style.cursor = "pointer";
+      row.addEventListener("click", () => {
+        if (estimateState.expandedTiers.has(tier.seq)) {
+          estimateState.expandedTiers.delete(tier.seq);
+        } else {
+          estimateState.expandedTiers.add(tier.seq);
+        }
+        renderEstimateTiersTab();
+      });
+      const lastPolicy = tier.per_product?.length
+        ? tier.per_product[tier.per_product.length - 1]
+            .policy_cumulative_points
+        : 0;
+      row.append(
+        estimateEl("td", "", `${expanded ? "▾" : "▸"} ${tier.label}`)
+      );
+      row.append(estimateEl("td", "num", formatPoints(tier.customer_count)));
+      row.append(estimateEl("td", "num", formatPoints(tier.total_points)));
+      row.append(estimateEl("td", "num", formatPoints(tier.avg_points)));
+      row.append(
+        estimateEl("td", "num", formatPoints(tier.total_used_points))
+      );
+      row.append(
+        estimateEl("td", "num", formatPoints(tier.remaining_points))
+      );
+      row.append(estimateEl("td", "num", formatShare(tier.usage_rate)));
+      row.append(
+        estimateEl("td", "num", formatShare(tier.remaining_ratio))
+      );
+      row.append(
+        estimateEl(
+          "td",
+          "num",
+          formatPoints(lastPolicy)
+        )
+      );
+      row.append(
+        estimateEl("td", "num", formatPoints(tier.last_base_potential))
+      );
+      row.append(
+        estimateEl("td", "num", formatPoints(tier.last_before_potential))
+      );
+      row.append(
+        estimateEl("td", "num", formatShare(tier.last_retention_rate))
+      );
+      row.append(
+        estimateEl(
+          "td",
+          "",
+          tier.last_guard_ok ? "达标" : "不足"
+        )
+      );
+      body.append(row);
+      if (expanded) {
+        const detailRow = estimateEl("tr", "tier-detail-row");
+        const td = document.createElement("td");
+        td.colSpan = columns.length;
+        const chain = estimateEl("div", "estimate-tier-chain");
+        for (const entry of tier.per_product || []) {
+          const item = estimateEl(
+            "div",
+            "estimate-chain-item",
+            `${entry.name}：需求 ${formatPoints(entry.demand_units)} 条 · 使用 ${formatPoints(entry.used_points)} 分 · 单户上限 ${entry.cap} 条（${formatPoints(entry.policy_points)} 分，累计 ${formatPoints(entry.policy_cumulative_points)} 分）`
+          );
+          chain.append(item);
+        }
+        td.append(chain);
+        detailRow.append(td);
+        body.append(detailRow);
+      }
+    }
+    table.append(body);
+    scroll.append(table);
+    els.estimateTabContent.append(scroll);
+    if (!products.length) {
+      return;
+    }
+  }
+
+  function renderEstimateWarningsTab() {
+    els.estimateTabContent.replaceChildren();
+    const warnings = estimateState.result?.warnings || [];
+    if (!warnings.length) {
+      els.estimateTabContent.append(
+        estimateEl(
+          "div",
+          "estimate-notice-item is-info",
+          "暂无异常与预警。"
+        )
+      );
+      return;
+    }
+    const list = estimateEl("div", "estimate-notice");
+    list.style.maxHeight = "none";
+    for (const warning of warnings) {
+      list.append(
+        estimateEl(
+          "div",
+          `estimate-notice-item is-${warning.level || "info"}`,
+          `[${warning.type || "提示"}] ${warning.message}`
+        )
+      );
+    }
+    els.estimateTabContent.append(list);
+  }
+
+  function renderEstimateCustomersTab() {
+    els.estimateTabContent.replaceChildren();
+    const state = estimateState.customers;
+    const toolbar = estimateEl("div", "estimate-customer-toolbar");
+    const searchInput = document.createElement("input");
+    searchInput.type = "search";
+    searchInput.placeholder = "搜索客户编码、名称、区县、档位";
+    searchInput.value = state.search;
+    searchInput.addEventListener("input", () => {
+      state.search = searchInput.value.trim();
+      state.page = 1;
+      if (state.searchTimer) {
+        clearTimeout(state.searchTimer);
+      }
+      state.searchTimer = setTimeout(() => {
+        loadEstimateCustomers();
+      }, 300);
+    });
+    toolbar.append(searchInput);
+
+    const tierSelect = document.createElement("select");
+    tierSelect.append(new Option("全部积分段", ""));
+    for (const tier of estimateState.detail?.tiers || []) {
+      tierSelect.append(new Option(tier.label, String(tier.seq)));
+    }
+    tierSelect.value = state.tierSeq;
+    tierSelect.addEventListener("change", () => {
+      state.tierSeq = tierSelect.value;
+      state.page = 1;
+      loadEstimateCustomers();
+    });
+    toolbar.append(tierSelect);
+
+    const districtSelect = document.createElement("select");
+    districtSelect.id = "estimateCustomerDistrict";
+    districtSelect.append(new Option("全部区县", ""));
+    for (const district of state.data?.districts || []) {
+      districtSelect.append(new Option(district, district));
+    }
+    districtSelect.value = state.district;
+    districtSelect.addEventListener("change", () => {
+      state.district = districtSelect.value;
+      state.page = 1;
+      loadEstimateCustomers();
+    });
+    toolbar.append(districtSelect);
+
+    const statusSelect = document.createElement("select");
+    for (const option of [
+      ["all", "全部状态"],
+      ["redeemed", "已兑换"],
+      ["unredeemed", "未兑换"],
+      ["remaining", "仍有剩余"],
+      ["zero", "无剩余"],
+    ]) {
+      statusSelect.append(new Option(option[1], option[0]));
+    }
+    statusSelect.value = state.status;
+    statusSelect.addEventListener("change", () => {
+      state.status = statusSelect.value;
+      state.page = 1;
+      loadEstimateCustomers();
+    });
+    toolbar.append(statusSelect);
+
+    const sizeSelect = document.createElement("select");
+    for (const size of [20, 50, 100, 200]) {
+      sizeSelect.append(new Option(`每页 ${size} 条`, String(size)));
+    }
+    sizeSelect.value = String(state.pageSize);
+    sizeSelect.addEventListener("change", () => {
+      state.pageSize = Number(sizeSelect.value);
+      state.page = 1;
+      loadEstimateCustomers();
+    });
+    toolbar.append(sizeSelect);
+
+    const refreshButton = estimateEl("button", "btn btn-ghost btn-small", "刷新客户明细");
+    refreshButton.type = "button";
+    refreshButton.addEventListener("click", () => loadEstimateCustomers());
+    toolbar.append(refreshButton);
+
+    els.estimateTabContent.append(toolbar);
+    const container = estimateEl("div");
+    container.id = "estimateCustomerTableWrap";
+    els.estimateTabContent.append(container);
+    renderEstimateCustomerTable();
+    if (!state.data && !state.loading) {
+      loadEstimateCustomers();
+    }
+  }
+
+  function updateEstimateCustomerDistrictOptions() {
+    const select = document.getElementById("estimateCustomerDistrict");
+    if (!select) {
+      return;
+    }
+    const districts = estimateState.customers.data?.districts || [];
+    const current = estimateState.customers.district || "";
+    select.replaceChildren(new Option("全部区县", ""));
+    for (const district of districts) {
+      select.append(new Option(district, district));
+    }
+    select.value = current;
+  }
+
+  async function loadEstimateCustomers() {
+    const detail = estimateState.detail;
+    if (!detail || estimateState.activeTab !== "customers") {
+      return;
+    }
+    const state = estimateState.customers;
+    const seq = ++state.seq;
+    state.loading = true;
+    renderEstimateCustomerTable();
+    try {
+      const data = await api(
+        `/api/point-estimate/scenarios/${detail.id}/customers/query`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            search: state.search,
+            tier_seq: state.tierSeq ? Number(state.tierSeq) : null,
+            district: state.district || "",
+            status: state.status,
+            sort: state.sort,
+            order: state.order,
+            page: state.page,
+            page_size: state.pageSize,
+            config: estimateConfigPayload(),
+          }),
+        }
+      );
+      if (seq !== state.seq || estimateState.activeTab !== "customers") {
+        return;
+      }
+      state.data = data;
+      state.page = data.page || 1;
+      state.loading = false;
+      updateEstimateCustomerDistrictOptions();
+      renderEstimateCustomerTable();
+    } catch (error) {
+      if (seq === state.seq) {
+        state.loading = false;
+        toast(error.message, "error", 5200);
+        renderEstimateCustomerTable();
+      }
+    }
+  }
+
+  function renderEstimateCustomerTable() {
+    const container = document.getElementById("estimateCustomerTableWrap");
+    if (!container) {
+      return;
+    }
+    container.replaceChildren();
+    const state = estimateState.customers;
+    const data = state.data;
+    if (!data) {
+      container.append(
+        estimateEl(
+          "div",
+          "estimate-empty",
+          state.loading ? "正在加载客户明细…" : "暂无客户明细"
+        )
+      );
+      return;
+    }
+    const scroll = estimateEl("div", "estimate-table-scroll");
+    const table = estimateEl("table", "estimate-table");
+    const head = estimateEl("thead");
+    const headerRow = document.createElement("tr");
+    for (const label of [
+      "客户编码",
+      "客户名称",
+      "区县",
+      "档位",
+      "积分段",
+      "当前积分",
+      "合计使用",
+      "最终剩余",
+      "使用率",
+      "操作",
+    ]) {
+      headerRow.append(estimateEl("th", "", label));
+    }
+    head.append(headerRow);
+    table.append(head);
+    const body = estimateEl("tbody");
+    if (!data.items?.length) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = 10;
+      cell.style.textAlign = "center";
+      cell.style.color = "var(--muted)";
+      cell.textContent = "没有符合筛选条件的客户";
+      row.append(cell);
+      body.append(row);
+    }
+    for (const row of data.items || []) {
+      const tr = document.createElement("tr");
+      tr.append(estimateEl("td", "", row.customer_code));
+      tr.append(estimateEl("td", "", row.customer_name || "—"));
+      tr.append(estimateEl("td", "", row.district || "—"));
+      tr.append(estimateEl("td", "", row.tier_text || "—"));
+      tr.append(estimateEl("td", "", row.tier_label || "—"));
+      tr.append(estimateEl("td", "num", formatPoints(row.available_points)));
+      tr.append(estimateEl("td", "num", formatPoints(row.total_used)));
+      tr.append(
+        estimateEl("td", "num", formatPoints(row.final_remaining))
+      );
+      tr.append(estimateEl("td", "num", formatShare(row.usage_rate)));
+      const actionTd = document.createElement("td");
+      const viewButton = estimateEl("button", "btn btn-ghost btn-small", "查看");
+      viewButton.type = "button";
+      viewButton.addEventListener("click", () =>
+        openEstimateCustomerDrawer(row)
+      );
+      actionTd.append(viewButton);
+      tr.append(actionTd);
+      body.append(tr);
+    }
+    table.append(body);
+    scroll.append(table);
+    container.append(scroll);
+
+    const pagination = estimateEl("div", "estimate-pagination");
+    pagination.append(
+      estimateEl(
+        "span",
+        "",
+        `共 ${formatPoints(data.total)} 户 · 第 ${data.page} / ${data.total_pages} 页`
+      )
+    );
+    const actions = estimateEl("div", "pager-actions");
+    const previous = estimateEl("button", "btn btn-ghost btn-small", "上一页");
+    previous.type = "button";
+    previous.disabled = data.page <= 1 || state.loading;
+    previous.addEventListener("click", () => {
+      if (state.page > 1) {
+        state.page -= 1;
+        loadEstimateCustomers();
+      }
+    });
+    const next = estimateEl("button", "btn btn-ghost btn-small", "下一页");
+    next.type = "button";
+    next.disabled = data.page >= data.total_pages || state.loading;
+    next.addEventListener("click", () => {
+      if (state.page < data.total_pages) {
+        state.page += 1;
+        loadEstimateCustomers();
+      }
+    });
+    actions.append(previous, next);
+    pagination.append(actions);
+    container.append(pagination);
+  }
+
+  function openEstimateCustomerDrawer(row) {
+    els.drawerTitle.textContent = row.customer_name || row.customer_code;
+    els.drawerSubtitle.textContent =
+      `编码 ${row.customer_code} · ${row.district || "—"} · ${row.tier_text || "—"}`;
+    els.drawerBody.replaceChildren();
+    const grid = estimateEl("div", "detail-grid");
+    grid.append(detailItem("当前可用积分", formatPoints(row.available_points)));
+    grid.append(detailItem("积分段", row.tier_label));
+    grid.append(detailItem("合计使用积分", formatPoints(row.total_used)));
+    grid.append(
+      detailItem("最终剩余积分", formatPoints(row.final_remaining))
+    );
+    grid.append(detailItem("积分使用率", formatShare(row.usage_rate)));
+    grid.append(
+      detailItem(
+        "兑换商品数",
+        `${(row.steps || []).filter((step) => step.actual > 0).length} / ${row.steps?.length || 0}`
+      )
+    );
+    els.drawerBody.append(grid);
+
+    const steps = estimateEl("div", "estimate-customer-steps");
+    const head = estimateEl("div", "estimate-customer-step is-head");
+    for (const text of [
+      "#",
+      "品规",
+      "分值",
+      "理论量",
+      "设置上限",
+      "实际量",
+      "使用积分",
+      "剩余积分",
+    ]) {
+      head.append(estimateEl("span", "", text));
+    }
+    steps.append(head);
+    (row.steps || []).forEach((step, index) => {
+      const line = estimateEl("div", "estimate-customer-step");
+      line.append(estimateEl("span", "", String(index + 1)));
+      line.append(estimateEl("span", "", step.name));
+      line.append(estimateEl("span", "", formatPoints(step.points)));
+      line.append(estimateEl("span", "", formatPoints(step.theoretical)));
+      line.append(estimateEl("span", "", formatPoints(step.cap)));
+      line.append(estimateEl("span", "", formatPoints(step.actual)));
+      line.append(estimateEl("span", "", formatPoints(step.used)));
+      line.append(estimateEl("span", "", formatPoints(step.remaining)));
+      steps.append(line);
+    });
+    els.drawerBody.append(steps);
+    els.drawerOverlay.classList.remove("hidden");
+  }
+
+  async function activateEstimateModule() {
+    if (state.module === "estimate" && state.initialized) {
+      return;
+    }
+    state.module = "estimate";
+    state.initialized = true;
+    viewSeq += 1;
+    closeDrawer();
+    closeConfirm();
+    closeDateModal();
+    closeMonthModal();
+    closeEstimatePresetModal();
+    estimateState.detail = null;
+    estimateState.result = null;
+    estimateState.dirty = false;
+    estimateState.undoStack = [];
+    estimateState.activeTab = "products";
+    estimateState.customers.data = null;
+    els.versionTitle.textContent = "积分测算";
+    els.versionMeta.textContent =
+      "按激励商品优先级与积分段上限测算客户积分兑换与货源消耗";
+    updateModuleUI();
+    await loadEstimateContext();
+  }
+
+  function bindEstimateEvents() {
+    if (!els.estimateView) {
+      return;
+    }
+    els.estimateCycleSelect?.addEventListener("change", () => {
+      const nextId = Number(els.estimateCycleSelect.value);
+      if (!nextId || nextId === estimateState.cycleId) {
+        return;
+      }
+      if (
+        estimateGuardDirty(async () => {
+          await loadEstimateContext(nextId);
+        })
+      ) {
+        if (estimateState.cycleId) {
+          els.estimateCycleSelect.value = String(estimateState.cycleId);
+        }
+        return;
+      }
+      loadEstimateContext(nextId);
+    });
+    els.estimateScenarioSelect?.addEventListener("change", () => {
+      const nextId = Number(els.estimateScenarioSelect.value);
+      if (!nextId || Number(estimateState.detail?.id) === nextId) {
+        return;
+      }
+      if (
+        estimateGuardDirty(async () => {
+          await loadEstimateScenario(nextId);
+        })
+      ) {
+        if (estimateState.detail) {
+          els.estimateScenarioSelect.value = String(estimateState.detail.id);
+        }
+        return;
+      }
+      loadEstimateScenario(nextId);
+    });
+    els.estimateNew?.addEventListener("click", () => {
+      estimateGuardDirty(() => createEstimateScenario());
+    });
+    els.estimateDuplicate?.addEventListener("click", () => {
+      estimateGuardDirty(() => duplicateEstimateScenario());
+    });
+    els.estimateSave?.addEventListener("click", () => saveEstimate());
+    els.estimateConfirm?.addEventListener("click", confirmEstimateScenario);
+    els.estimateRefreshSource?.addEventListener("click", () => {
+      estimateGuardDirty(() => refreshEstimateSource());
+    });
+    els.estimateSyncPriority?.addEventListener("click", syncEstimatePriority);
+    els.estimateDelete?.addEventListener("click", deleteEstimateScenario);
+    els.estimateExport?.addEventListener("click", exportEstimateScenario);
+    els.estimateUndo?.addEventListener("click", undoEstimate);
+    els.estimateClearCaps?.addEventListener("click", clearEstimateCaps);
+    els.estimateNameInput?.addEventListener("input", () => {
+      if (!estimateState.detail || estimateReadOnly()) {
+        return;
+      }
+      const value = els.estimateNameInput.value;
+      if (value !== estimateState.detail.name) {
+        estimateState.detail.name = value;
+        markEstimateDirty();
+      }
+    });
+    const onGuardChange = () => {
+      if (!estimateState.detail || estimateReadOnly()) {
+        return;
+      }
+      const ratio = Number(els.estimateGuardRatio.value);
+      const minUnits = Number(els.estimateGuardMin.value);
+      if (!Number.isFinite(ratio) || ratio < 0 || ratio > 100) {
+        toast("保底保留率必须在 0% 到 100% 之间", "error", 3600);
+        renderEstimateGuardInputs();
+        return;
+      }
+      if (!Number.isInteger(minUnits) || minUnits < 0) {
+        toast("每段最少保留条数必须为非负整数", "error", 3600);
+        renderEstimateGuardInputs();
+        return;
+      }
+      const next = { retention_ratio: ratio / 100, min_units: minUnits };
+      const current = estimateState.detail.guard || {};
+      if (
+        Math.abs(Number(current.retention_ratio || 0) - next.retention_ratio) <
+          1e-9 &&
+        Number(current.min_units || 0) === next.min_units
+      ) {
+        return;
+      }
+      pushEstimateUndo();
+      estimateState.detail.guard = next;
+      markEstimateDirty();
+      recalculateEstimate();
+    };
+    els.estimateGuardRatio?.addEventListener("change", onGuardChange);
+    els.estimateGuardMin?.addEventListener("change", onGuardChange);
+    for (const button of els.estimateTabs || []) {
+      button.addEventListener("click", () => {
+        estimateState.activeTab = button.dataset.estimateTab;
+        renderEstimateTab();
+      });
+    }
+    els.estimatePresetCancel?.addEventListener("click", closeEstimatePresetModal);
+    els.estimatePresetApply?.addEventListener("click", applyEstimatePreset);
+    els.estimatePresetOverlay?.addEventListener("click", (event) => {
+      if (event.target === els.estimatePresetOverlay) {
+        closeEstimatePresetModal();
+      }
+    });
+  }
+
   // ---------- events ----------
 
   function bindEvents() {
+    bindEstimateEvents();
     for (const button of els.moduleButtons) {
       button.addEventListener("click", () => {
         if (uploading || settingsState.saving) {
@@ -9612,6 +12220,9 @@
         }
         const target = button.dataset.module;
         if (state.module === "points" && target === "points") {
+          return;
+        }
+        if (state.module === "estimate" && target === "estimate") {
           return;
         }
         if (settingsState.active && settingsHasUnsavedChanges()) {
@@ -9639,12 +12250,27 @@
           });
           return;
         }
+        if (estimateHasUnsavedChanges()) {
+          openConfirm({
+            title: "放弃未保存的修改？",
+            text:
+              "当前积分测算方案有未保存的修改，切换模块后将丢失这些修改。",
+            confirmLabel: "放弃修改",
+            danger: true,
+            action: () => activateModule(target),
+          });
+          return;
+        }
         activateModule(target);
       });
     }
 
     els.settingsButton.addEventListener("click", () => {
       if (uploading || settingsState.saving) {
+        return;
+      }
+      if (estimateHasUnsavedChanges()) {
+        estimateGuardDirty(() => enterSettings());
         return;
       }
       enterSettings();
@@ -10235,7 +12861,8 @@
     window.addEventListener("beforeunload", (event) => {
       if (
         settingsHasUnsavedChanges() ||
-        pointsHasUnsavedChanges()
+        pointsHasUnsavedChanges() ||
+        estimateHasUnsavedChanges()
       ) {
         event.preventDefault();
         event.returnValue = "";
@@ -10252,6 +12879,11 @@
         closeDateModal();
       } else if (filterState.open) {
         closeFilterPopover();
+      } else if (
+        els.estimatePresetOverlay &&
+        !els.estimatePresetOverlay.classList.contains("hidden")
+      ) {
+        closeEstimatePresetModal();
       } else if (!els.confirmOverlay.classList.contains("hidden")) {
         closeConfirm();
       } else if (!els.drawerOverlay.classList.contains("hidden")) {
