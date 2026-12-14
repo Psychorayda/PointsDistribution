@@ -54,6 +54,20 @@ from core.point_formula_storage import (
     PointFormulaError,
     PointFormulaStorage,
 )
+from core.point_estimate_engine import (
+    EstimateError,
+    apply_estimate_overrides,
+    calculate_scenario,
+    iter_customer_details,
+    simulate_customer_steps,
+)
+from core.point_estimate_exporter import build_point_estimate_export
+from core.point_estimate_presets import generate_preset
+from core.point_estimate_storage import (
+    PointEstimateConflictError,
+    PointEstimateError,
+    PointEstimateStorage,
+)
 from core.point_range_storage import (
     DEFAULT_PLAN_DATE,
     POINT_RANGE_METRIC,
@@ -90,6 +104,7 @@ product_point_store = ProductPointStorage(store.db_path)
 incentive_point_store = IncentivePointStorage(store.db_path)
 point_formula_store = PointFormulaStorage(store.db_path)
 point_range_store = PointRangeStorage(store.db_path)
+point_estimate_store = PointEstimateStorage(store.db_path)
 version_center_store = VersionCenterStorage(store.db_path)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -261,6 +276,61 @@ class IncentivePointEntryPayload(BaseModel):
 class IncentivePointSavePayload(BaseModel):
     entries: list[IncentivePointEntryPayload]
     base_revision: int | None = None
+
+
+class EstimateProductPayload(BaseModel):
+    id: int
+    priority: int | None = None
+    sort_order: int | None = None
+    points: int | None = None
+    target_box: float | None = None
+    target_carton: float | None = None
+    inventory_code: str | None = None
+    enabled: bool | None = None
+
+
+class EstimateCapPayload(BaseModel):
+    product_id: int
+    tier_seq: int
+    cap: int
+
+
+class EstimateGuardPayload(BaseModel):
+    retention_ratio: float = 0.25
+    min_units: int = 1
+
+
+class EstimateSavePayload(BaseModel):
+    name: str | None = None
+    products: list[EstimateProductPayload] | None = None
+    caps: list[EstimateCapPayload] | None = None
+    guard: EstimateGuardPayload | None = None
+    base_revision: int | None = None
+
+
+class EstimateCreatePayload(BaseModel):
+    cycle_id: int | None = None
+    name: str | None = None
+
+
+class EstimateRunPayload(BaseModel):
+    products: list[EstimateProductPayload] | None = None
+    caps: list[EstimateCapPayload] | None = None
+    guard: EstimateGuardPayload | None = None
+
+
+class EstimateCustomerQuery(BaseModel):
+    search: str = ""
+    tier_seq: int | None = None
+    district: str = ""
+    status: str = "all"
+    min_remaining: int | None = None
+    max_remaining: int | None = None
+    sort: str = "available_points"
+    order: str = "desc"
+    page: int = 1
+    page_size: int = 50
+    config: EstimateRunPayload | None = None
 
 
 @app.get("/", include_in_schema=False)
@@ -1889,6 +1959,273 @@ def delete_point_formula(scheme_id: int) -> dict:
     except PointFormulaError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"status": "deleted"}
+
+
+# ---------- 积分测算 ----------
+
+
+def _estimate_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, NotFoundError):
+        return HTTPException(status_code=404, detail=str(exc))
+    if isinstance(exc, PointEstimateConflictError):
+        return HTTPException(status_code=409, detail=str(exc))
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+def _estimate_inputs(
+    scenario_id: int, config: dict[str, Any] | None = None
+) -> tuple[dict, list[dict]]:
+    detail = point_estimate_store.get_scenario(scenario_id)
+    if config:
+        detail = apply_estimate_overrides(detail, config)
+    customers = point_estimate_store.get_customers(scenario_id)
+    return detail, customers
+
+
+@app.get("/api/point-estimate/context")
+def get_point_estimate_context(cycle_id: int | None = Query(None)) -> dict:
+    try:
+        return point_estimate_store.get_context(cycle_id)
+    except (NotFoundError, PointEstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+@app.get("/api/point-estimate/scenarios")
+def list_point_estimate_scenarios(cycle_id: int | None = Query(None)) -> dict:
+    return {"scenarios": point_estimate_store.list_scenarios(cycle_id)}
+
+
+@app.post("/api/point-estimate/scenarios")
+def create_point_estimate_scenario(payload: EstimateCreatePayload) -> dict:
+    try:
+        return point_estimate_store.create_scenario(payload.cycle_id, payload.name)
+    except (NotFoundError, PointEstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+@app.get("/api/point-estimate/scenarios/{scenario_id}")
+def get_point_estimate_scenario(scenario_id: int) -> dict:
+    try:
+        return point_estimate_store.get_scenario(scenario_id)
+    except (NotFoundError, PointEstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+@app.put("/api/point-estimate/scenarios/{scenario_id}")
+def update_point_estimate_scenario(
+    scenario_id: int, payload: EstimateSavePayload
+) -> dict:
+    try:
+        data = payload.model_dump(exclude_unset=True)
+        products = data.get("products")
+        if products is not None:
+            normalized = []
+            for item in products:
+                cleaned = {
+                    key: value
+                    for key, value in item.items()
+                    if value is not None or key == "inventory_code"
+                }
+                if "inventory_code" in cleaned and cleaned["inventory_code"] is None:
+                    cleaned["inventory_code"] = ""
+                normalized.append(cleaned)
+            data["products"] = normalized
+        return point_estimate_store.update_scenario(
+            scenario_id, data, base_revision=payload.base_revision
+        )
+    except (NotFoundError, PointEstimateConflictError, PointEstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+@app.post("/api/point-estimate/scenarios/{scenario_id}/calculate")
+def calculate_point_estimate(
+    scenario_id: int, payload: EstimateRunPayload | None = None
+) -> dict:
+    try:
+        config = payload.model_dump(exclude_unset=True) if payload else None
+        detail, customers = _estimate_inputs(scenario_id, config)
+        result = calculate_scenario(detail, customers)
+    except (NotFoundError, PointEstimateError, EstimateError) as exc:
+        raise _estimate_error(exc) from exc
+    return {"scenario_id": scenario_id, "revision": detail.get("revision"), **result}
+
+
+@app.post("/api/point-estimate/scenarios/{scenario_id}/presets/{preset_key}")
+def run_point_estimate_preset(
+    scenario_id: int,
+    preset_key: str,
+    payload: EstimateRunPayload | None = None,
+) -> dict:
+    try:
+        config = payload.model_dump(exclude_unset=True) if payload else None
+        detail, customers = _estimate_inputs(scenario_id, config)
+        guard_override = config.get("guard") if config and config.get("guard") else None
+        history_detail = point_estimate_store.get_previous_scenario(
+            int(detail["cycle_id"]), scenario_id
+        )
+        return generate_preset(
+            detail, customers, preset_key,
+            guard_override=guard_override, history_detail=history_detail,
+        )
+    except (NotFoundError, PointEstimateError, EstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+def _query_estimate_customers(scenario_id: int, payload: EstimateCustomerQuery) -> dict:
+    config = (
+        payload.config.model_dump(exclude_unset=True)
+        if payload.config is not None
+        else None
+    )
+    detail, customers = _estimate_inputs(scenario_id, config)
+    keyword = payload.search.strip().lower()
+    items = []
+    for row in iter_customer_details(customers, detail):
+        if payload.tier_seq is not None and row["tier_seq"] != payload.tier_seq:
+            continue
+        if payload.district and row["district"] != payload.district:
+            continue
+        if keyword:
+            text = " ".join([
+                str(row.get("customer_code") or ""), str(row.get("customer_name") or ""),
+                str(row.get("district") or ""), str(row.get("tier_text") or ""),
+            ]).lower()
+            if keyword not in text:
+                continue
+        status = str(payload.status or "all")
+        if status == "redeemed" and not row["redeemed"]:
+            continue
+        if status == "unredeemed" and row["redeemed"]:
+            continue
+        if status == "remaining" and row["final_remaining"] <= 0:
+            continue
+        if status == "zero" and row["final_remaining"] > 0:
+            continue
+        if payload.min_remaining is not None and row["final_remaining"] < payload.min_remaining:
+            continue
+        if payload.max_remaining is not None and row["final_remaining"] > payload.max_remaining:
+            continue
+        items.append(row)
+    sort_fields = {
+        "customer_code": lambda item: str(item.get("customer_code") or ""),
+        "customer_name": lambda item: str(item.get("customer_name") or ""),
+        "district": lambda item: str(item.get("district") or ""),
+        "tier_seq": lambda item: int(item.get("tier_seq") or 0),
+        "available_points": lambda item: int(item.get("available_points") or 0),
+        "total_used": lambda item: int(item.get("total_used") or 0),
+        "final_remaining": lambda item: int(item.get("final_remaining") or 0),
+        "usage_rate": lambda item: float(item.get("usage_rate") or 0),
+    }
+    key_func = sort_fields.get(payload.sort, sort_fields["available_points"])
+    items.sort(key=key_func, reverse=str(payload.order or "desc").lower() == "desc")
+    districts = sorted({str(c.get("district") or "") for c in customers if c.get("district")})
+    total = len(items)
+    page_size = max(10, min(200, int(payload.page_size or 50)))
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = max(1, min(int(payload.page or 1), total_pages))
+    start = (page - 1) * page_size
+    return {
+        "items": items[start : start + page_size],
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+        "districts": districts,
+        "tiers": detail.get("tiers", []),
+    }
+
+
+@app.post("/api/point-estimate/scenarios/{scenario_id}/customers/query")
+def query_point_estimate_customers(
+    scenario_id: int, payload: EstimateCustomerQuery
+) -> dict:
+    try:
+        return _query_estimate_customers(scenario_id, payload)
+    except (NotFoundError, PointEstimateError, EstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+@app.get("/api/point-estimate/scenarios/{scenario_id}/customers/{customer_code}")
+def get_point_estimate_customer(scenario_id: int, customer_code: str) -> dict:
+    try:
+        detail, customers = _estimate_inputs(scenario_id)
+        customer = next(
+            (item for item in customers if str(item.get("customer_code") or "") == customer_code),
+            None,
+        )
+        if customer is None:
+            raise NotFoundError(f"客户 {customer_code} 不存在于当前客户积分版本")
+        boundaries = [int(x) for x in detail.get("boundaries") or []]
+        from core.point_estimate_engine import ensure_caps, ordered_enabled_products
+
+        products = ordered_enabled_products(detail)
+        caps_matrix = [ensure_caps(p, len(boundaries)) for p in products]
+        return simulate_customer_steps(customer, boundaries, products, caps_matrix)
+    except (NotFoundError, PointEstimateError, EstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+@app.post("/api/point-estimate/scenarios/{scenario_id}/confirm")
+def confirm_point_estimate_scenario(scenario_id: int) -> dict:
+    try:
+        return point_estimate_store.confirm_scenario(scenario_id)
+    except (NotFoundError, PointEstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+@app.post("/api/point-estimate/scenarios/{scenario_id}/duplicate")
+def duplicate_point_estimate_scenario(
+    scenario_id: int, payload: EstimateCreatePayload | None = None
+) -> dict:
+    try:
+        return point_estimate_store.duplicate_scenario(
+            scenario_id, payload.name if payload else None
+        )
+    except (NotFoundError, PointEstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+@app.delete("/api/point-estimate/scenarios/{scenario_id}")
+def delete_point_estimate_scenario(scenario_id: int) -> dict:
+    try:
+        point_estimate_store.delete_scenario(scenario_id)
+    except (NotFoundError, PointEstimateError) as exc:
+        raise _estimate_error(exc) from exc
+    return {"status": "deleted"}
+
+
+@app.post("/api/point-estimate/scenarios/{scenario_id}/sync-priority")
+def sync_point_estimate_priority(scenario_id: int) -> dict:
+    try:
+        return point_estimate_store.sync_priority_to_incentive(scenario_id)
+    except (NotFoundError, PointEstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+@app.post("/api/point-estimate/scenarios/{scenario_id}/refresh-source")
+def refresh_point_estimate_source(scenario_id: int) -> dict:
+    try:
+        return point_estimate_store.refresh_source(scenario_id)
+    except (NotFoundError, PointEstimateError) as exc:
+        raise _estimate_error(exc) from exc
+
+
+@app.get("/api/point-estimate/scenarios/{scenario_id}/export")
+def export_point_estimate_scenario(scenario_id: int) -> Response:
+    try:
+        detail, customers = _estimate_inputs(scenario_id)
+        result = calculate_scenario(detail, customers)
+        content = build_point_estimate_export(
+            detail, result, iter_customer_details(customers, detail)
+        )
+    except (NotFoundError, PointEstimateError, EstimateError) as exc:
+        raise _estimate_error(exc) from exc
+    filename = f"积分测算_{detail.get('cycle_label') or detail.get('cycle_id')}_{detail.get('name') or scenario_id}.xlsx"
+    return Response(
+        content=content,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename)},
+    )
 
 
 def _available_port(start: int, attempts: int = 20) -> int:
