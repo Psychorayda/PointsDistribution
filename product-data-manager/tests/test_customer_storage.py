@@ -9,7 +9,9 @@ from openpyxl import Workbook
 from core.cleaner import VALUABLE_FIELDS, clean_file
 from core.customer_cleaner import CUSTOMER_FIELDS, clean_customer_file
 from core.customer_storage import CustomerStorage
+from core.point_range_storage import PointRangeStorage
 from core.storage import NotFoundError, Storage
+from core.version_center_storage import VersionCenterStorage
 
 
 def build_customer_file(rows: list[list], filename: str) -> Path:
@@ -83,6 +85,9 @@ class CustomerStorageTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.db_path = Path(self.temp_dir.name) / "test.db"
         self.storage = CustomerStorage(self.db_path)
+        Storage(self.db_path)
+        PointRangeStorage(self.db_path)
+        self.version_center = VersionCenterStorage(self.db_path)
 
     def tearDown(self) -> None:
         self.temp_dir.cleanup()
@@ -93,6 +98,45 @@ class CustomerStorageTests(unittest.TestCase):
         )
         result = clean_customer_file(path)
         return self.storage.create_version(result)
+
+    def test_point_tier_and_range_are_derived_from_cycle_plan(self) -> None:
+        version = self._seed(
+            [customer_row("341602120024", "积分客户", available=800)]
+        )
+        month = self.version_center.create_cycle(
+            "month",
+            period_start="2026-12-01",
+            period_end="2026-12-31",
+        )
+        week = self.version_center.create_cycle(
+            "week",
+            period_start="2026-12-01",
+            period_end="2026-12-07",
+            parent_id=int(month["id"]),
+        )
+        self.version_center.attach_version(
+            "customer", int(version["id"]), int(week["id"])
+        )
+
+        data = self.storage.query_records(version["id"], page_size=10)
+        item = data["items"][0]
+        self.assertEqual(item["point_tier"], 5)
+        self.assertEqual(item["point_range_label"], "500-1000")
+
+        filtered = self.storage.query_records(
+            version["id"], point_tiers=["5"]
+        )
+        self.assertEqual(filtered["total"], 1)
+        excluded = self.storage.query_records(
+            version["id"], point_tiers=["4"]
+        )
+        self.assertEqual(excluded["total"], 0)
+
+        summary = self.storage.get_summary(version["id"])
+        tier = next(
+            item for item in summary["point_ranges"] if item["seq"] == 5
+        )
+        self.assertEqual(tier["count"], 1)
 
     def test_create_query_and_filter(self) -> None:
         version = self._seed(

@@ -7,7 +7,7 @@ import tempfile
 import threading
 import time
 import webbrowser
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from urllib.parse import quote
 
@@ -91,11 +91,21 @@ class ReviewPayload(BaseModel):
     action: str
 
 
+class BatchReviewPayload(BaseModel):
+    ids: list[int]
+    action: str
+
+
+class BatchIdsPayload(BaseModel):
+    ids: list[int]
+
+
 class ProductQuery(BaseModel):
     search: str = ""
-    manufacturer: str = ""
-    price_class: str = ""
-    status: str = "all"
+    manufacturer: list[str] | str = ""
+    price_class: list[str] | str = ""
+    tags: list[str] | str = ""
+    status: list[str] | str = "all"
     sort: str = "row_no"
     order: str = "asc"
     page: int = 1
@@ -104,10 +114,11 @@ class ProductQuery(BaseModel):
 
 class CustomerQuery(BaseModel):
     search: str = ""
-    district: str = ""
-    tier_text: str = ""
-    business_type: str = ""
-    status: str = "all"
+    district: list[str] | str = ""
+    tier_text: list[str] | str = ""
+    business_type: list[str] | str = ""
+    point_tiers: list[str] | str = ""
+    status: list[str] | str = "all"
     sort: str = "row_no"
     order: str = "asc"
     page: int = 1
@@ -116,11 +127,11 @@ class CustomerQuery(BaseModel):
 
 class ArchiveQuery(BaseModel):
     search: str = ""
-    market_dept: str = ""
-    business_type: str = ""
-    terminal_category: str = ""
-    business_district: str = ""
-    status: str = "all"
+    market_dept: list[str] | str = ""
+    business_type: list[str] | str = ""
+    terminal_category: list[str] | str = ""
+    business_district: list[str] | str = ""
+    status: list[str] | str = "all"
     sort: str = "row_no"
     order: str = "asc"
     page: int = 1
@@ -129,7 +140,7 @@ class ArchiveQuery(BaseModel):
 
 class InventoryQuery(BaseModel):
     search: str = ""
-    status: str = "all"
+    status: list[str] | str = "all"
     sort: str = "row_no"
     order: str = "asc"
     page: int = 1
@@ -138,10 +149,10 @@ class InventoryQuery(BaseModel):
 
 class PriceQuery(BaseModel):
     search: str = ""
-    manufacturer: str = ""
-    price_class: str = ""
-    relation: str = ""
-    status: str = "all"
+    manufacturer: list[str] | str = ""
+    price_class: list[str] | str = ""
+    relation: list[str] | str = ""
+    status: list[str] | str = "all"
     sort: str = "row_no"
     order: str = "asc"
     page: int = 1
@@ -160,6 +171,18 @@ class CyclePayload(BaseModel):
     period_end: str | None = None
     label: str | None = None
     parent_id: int | None = None
+    description: str | None = None
+    remark: str | None = None
+
+
+class CycleUpdatePayload(BaseModel):
+    label: str | None = None
+    description: str | None = None
+    remark: str | None = None
+    period_start: str | None = None
+    period_end: str | None = None
+    point_range_version_id: int | None = None
+    update_point_range: bool = False
 
 
 class UploadCheckPayload(BaseModel):
@@ -176,6 +199,8 @@ class ProductPointEntryPayload(BaseModel):
     is_enabled: bool = False
     is_manual: bool = False
     current_points: int = 0
+    priority: int | None = None
+    sort_order: int | None = None
 
 
 class ProductPointSavePayload(BaseModel):
@@ -190,6 +215,8 @@ class IncentivePointEntryPayload(BaseModel):
     is_enabled: bool = False
     is_manual: bool = False
     current_points: int = 0
+    priority: int | None = None
+    sort_order: int | None = None
 
 
 class IncentivePointSavePayload(BaseModel):
@@ -239,6 +266,31 @@ def _prepare_upload(dataset: str, cycle_id: int | None) -> int | None:
     except VersionCenterError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return cycle_id
+
+
+def _parse_ids(value: str) -> set[int] | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    ids = {int(part) for part in text.split(",") if part.strip().isdigit()}
+    return ids or None
+
+
+def _price_month_overlaps_cycle(version_key: str, cycle: dict) -> bool:
+    try:
+        year, month = (int(part) for part in version_key.split("-"))
+        month_start = date(year, month, 1)
+    except (TypeError, ValueError):
+        return False
+    month_end = (month_start.replace(day=28) + timedelta(days=4)).replace(
+        day=1
+    ) - timedelta(days=1)
+    try:
+        cycle_start = date.fromisoformat(str(cycle["period_start"]))
+        cycle_end = date.fromisoformat(str(cycle["period_end"]))
+    except (TypeError, ValueError):
+        return False
+    return month_start <= cycle_end and month_end >= cycle_start
 
 
 def _bind_version(
@@ -303,7 +355,36 @@ def create_version_cycle(payload: CyclePayload) -> dict:
             period_end=payload.period_end,
             label=payload.label,
             parent_id=payload.parent_id,
+            description=payload.description,
+            remark=payload.remark,
         )
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/version-center/cycles/{cycle_id}")
+def update_version_cycle(cycle_id: int, payload: CycleUpdatePayload) -> dict:
+    try:
+        return version_center_store.update_cycle(
+            cycle_id,
+            label=payload.label,
+            description=payload.description,
+            remark=payload.remark,
+            period_start=payload.period_start,
+            period_end=payload.period_end,
+            point_range_version_id=payload.point_range_version_id,
+            update_point_range=payload.update_point_range,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/version-center/calendar")
+def version_center_calendar(start: str = "", end: str = "") -> dict:
+    try:
+        return version_center_store.calendar(start, end)
     except VersionCenterError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -480,6 +561,7 @@ def version_products(
     search: str = "",
     manufacturer: str = "",
     price_class: str = "",
+    tags: str = "",
     status: str = "all",
     sort: str = "row_no",
     order: str = "asc",
@@ -491,6 +573,7 @@ def version_products(
         search=search,
         manufacturer=manufacturer,
         price_class=price_class,
+        tags=tags,
         status=status,
         sort=sort,
         order=order,
@@ -506,6 +589,7 @@ def query_version_products(version_id: int, payload: ProductQuery) -> dict:
         search=payload.search,
         manufacturer=payload.manufacturer,
         price_class=payload.price_class,
+        tags=payload.tags,
         status=payload.status,
         sort=payload.sort,
         order=payload.order,
@@ -531,21 +615,59 @@ def review_product(product_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/versions/{version_id}/products/batch-review")
+def batch_review_products(
+    version_id: int, payload: BatchReviewPayload
+) -> dict:
+    try:
+        store.get_version(version_id)
+        return store.batch_review(payload.ids, payload.action)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/versions/{version_id}/products/delete-records")
+def delete_product_records(version_id: int, payload: BatchIdsPayload) -> dict:
+    try:
+        store.get_version(version_id)
+        return store.delete_records(payload.ids)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/versions/{version_id}/products/export-selected")
+def export_selected_products(
+    version_id: int, payload: BatchIdsPayload
+) -> Response:
+    return export_version(
+        version_id, ",".join(str(value) for value in payload.ids)
+    )
+
+
 @app.get("/api/versions/{version_id}/export")
-def export_version(version_id: int) -> Response:
+def export_version(version_id: int, ids: str = "") -> Response:
     try:
         version = store.get_version(version_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     all_rows = store.get_all_products(version_id)
-    normal_rows = [
-        row for row in all_rows if row["review_status"] == "正常"
-    ]
-    anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
+    selected = _parse_ids(ids)
+    if selected is not None:
+        all_rows = [row for row in all_rows if int(row["id"]) in selected]
+        normal_rows = all_rows
+        anomaly_rows: list[dict] = []
+    else:
+        normal_rows = [
+            row for row in all_rows if row["review_status"] == "正常"
+        ]
+        anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
 
     data = build_export(version, normal_rows, anomaly_rows)
-    filename = f"商品管理_清洗结果_{version['version_key']}.xlsx"
+    suffix = "_所选" if selected is not None else ""
+    filename = f"商品管理_清洗结果_{version['version_key']}{suffix}.xlsx"
     headers = {
         "Content-Disposition": (
             "attachment; filename*=UTF-8''" + quote(filename)
@@ -647,6 +769,7 @@ def query_customer_records(version_id: int, payload: CustomerQuery) -> dict:
         district=payload.district,
         tier_text=payload.tier_text,
         business_type=payload.business_type,
+        point_tiers=payload.point_tiers,
         status=payload.status,
         sort=payload.sort,
         order=payload.order,
@@ -672,21 +795,61 @@ def review_customer_record(record_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/customer/versions/{version_id}/records/batch-review")
+def batch_review_customer_records(
+    version_id: int, payload: BatchReviewPayload
+) -> dict:
+    try:
+        customer_store.get_version(version_id)
+        return customer_store.batch_review(payload.ids, payload.action)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/customer/versions/{version_id}/records/delete")
+def delete_customer_records(
+    version_id: int, payload: BatchIdsPayload
+) -> dict:
+    try:
+        customer_store.get_version(version_id)
+        return customer_store.delete_records(payload.ids)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/customer/versions/{version_id}/records/export-selected")
+def export_selected_customer_records(
+    version_id: int, payload: BatchIdsPayload
+) -> Response:
+    return export_customer_version(
+        version_id, ",".join(str(value) for value in payload.ids)
+    )
+
+
 @app.get("/api/customer/versions/{version_id}/export")
-def export_customer_version(version_id: int) -> Response:
+def export_customer_version(version_id: int, ids: str = "") -> Response:
     try:
         version = customer_store.get_version(version_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     all_rows = customer_store.get_all_records(version_id)
-    normal_rows = [
-        row for row in all_rows if row["review_status"] == "正常"
-    ]
-    anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
+    selected = _parse_ids(ids)
+    if selected is not None:
+        all_rows = [row for row in all_rows if int(row["id"]) in selected]
+        normal_rows = all_rows
+        anomaly_rows: list[dict] = []
+    else:
+        normal_rows = [
+            row for row in all_rows if row["review_status"] == "正常"
+        ]
+        anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
 
     data = build_customer_export(version, normal_rows, anomaly_rows)
-    filename = f"客户积分_清洗结果_{version['version_key']}.xlsx"
+    suffix = "_所选" if selected is not None else ""
+    filename = f"客户积分_清洗结果_{version['version_key']}{suffix}.xlsx"
     headers = {
         "Content-Disposition": (
             "attachment; filename*=UTF-8''" + quote(filename)
@@ -810,21 +973,59 @@ def review_archive_record(record_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/archive/versions/{version_id}/records/batch-review")
+def batch_review_archive_records(
+    version_id: int, payload: BatchReviewPayload
+) -> dict:
+    try:
+        archive_store.get_version(version_id)
+        return archive_store.batch_review(payload.ids, payload.action)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/archive/versions/{version_id}/records/delete")
+def delete_archive_records(version_id: int, payload: BatchIdsPayload) -> dict:
+    try:
+        archive_store.get_version(version_id)
+        return archive_store.delete_records(payload.ids)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/archive/versions/{version_id}/records/export-selected")
+def export_selected_archive_records(
+    version_id: int, payload: BatchIdsPayload
+) -> Response:
+    return export_archive_version(
+        version_id, ",".join(str(value) for value in payload.ids)
+    )
+
+
 @app.get("/api/archive/versions/{version_id}/export")
-def export_archive_version(version_id: int) -> Response:
+def export_archive_version(version_id: int, ids: str = "") -> Response:
     try:
         version = archive_store.get_version(version_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     all_rows = archive_store.get_all_records(version_id)
-    normal_rows = [
-        row for row in all_rows if row["review_status"] == "正常"
-    ]
-    anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
+    selected = _parse_ids(ids)
+    if selected is not None:
+        all_rows = [row for row in all_rows if int(row["id"]) in selected]
+        normal_rows = all_rows
+        anomaly_rows: list[dict] = []
+    else:
+        normal_rows = [
+            row for row in all_rows if row["review_status"] == "正常"
+        ]
+        anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
 
     data = build_archive_export(version, normal_rows, anomaly_rows)
-    filename = f"客户档案_清洗结果_{version['version_key']}.xlsx"
+    suffix = "_所选" if selected is not None else ""
+    filename = f"客户档案_清洗结果_{version['version_key']}{suffix}.xlsx"
     headers = {
         "Content-Disposition": (
             "attachment; filename*=UTF-8''" + quote(filename)
@@ -946,26 +1147,66 @@ def review_inventory_record(record_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/inventory/versions/{version_id}/records/batch-review")
+def batch_review_inventory_records(
+    version_id: int, payload: BatchReviewPayload
+) -> dict:
+    try:
+        inventory_store.get_version(version_id)
+        return inventory_store.batch_review(payload.ids, payload.action)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/inventory/versions/{version_id}/records/delete")
+def delete_inventory_records(
+    version_id: int, payload: BatchIdsPayload
+) -> dict:
+    try:
+        inventory_store.get_version(version_id)
+        return inventory_store.delete_records(payload.ids)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/inventory/versions/{version_id}/records/export-selected")
+def export_selected_inventory_records(
+    version_id: int, payload: BatchIdsPayload
+) -> Response:
+    return export_inventory_version(
+        version_id, ",".join(str(value) for value in payload.ids)
+    )
+
+
 @app.get("/api/inventory/history")
 def inventory_history(code: str = "") -> list[dict]:
     return inventory_store.get_history(code)
 
 
 @app.get("/api/inventory/versions/{version_id}/export")
-def export_inventory_version(version_id: int) -> Response:
+def export_inventory_version(version_id: int, ids: str = "") -> Response:
     try:
         version = inventory_store.get_version(version_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     all_rows = inventory_store.get_all_records(version_id)
-    normal_rows = [
-        row for row in all_rows if row["review_status"] == "正常"
-    ]
-    anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
+    selected = _parse_ids(ids)
+    if selected is not None:
+        all_rows = [row for row in all_rows if int(row["id"]) in selected]
+        normal_rows = all_rows
+        anomaly_rows: list[dict] = []
+    else:
+        normal_rows = [
+            row for row in all_rows if row["review_status"] == "正常"
+        ]
+        anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
 
     data = build_inventory_export(version, normal_rows, anomaly_rows)
-    filename = f"商品库存_清洗结果_{version['version_key']}.xlsx"
+    suffix = "_所选" if selected is not None else ""
+    filename = f"商品库存_清洗结果_{version['version_key']}{suffix}.xlsx"
     headers = {
         "Content-Disposition": (
             "attachment; filename*=UTF-8''" + quote(filename)
@@ -1053,12 +1294,12 @@ async def upload_price(
     cycle_id = _prepare_upload("price", cycle_id)
     if cycle_id is not None:
         cycle = version_center_store.get_cycle(cycle_id)
-        if cycle["period_start"][:7] != version_key[:7]:
+        if not _price_month_overlaps_cycle(version_key, cycle):
             raise HTTPException(
                 status_code=400,
                 detail=(
                     f"价格归属月份 {version_key} 与所选大版本"
-                    f"「{cycle['label']}」不一致"
+                    f"「{cycle['label']}」的时间范围不重合"
                 ),
             )
 
@@ -1151,26 +1392,64 @@ def review_price_record(record_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/price/versions/{version_id}/records/batch-review")
+def batch_review_price_records(
+    version_id: int, payload: BatchReviewPayload
+) -> dict:
+    try:
+        price_store.get_version(version_id)
+        return price_store.batch_review(payload.ids, payload.action)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ReviewError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/price/versions/{version_id}/records/delete")
+def delete_price_records(version_id: int, payload: BatchIdsPayload) -> dict:
+    try:
+        price_store.get_version(version_id)
+        return price_store.delete_records(payload.ids)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/price/versions/{version_id}/records/export-selected")
+def export_selected_price_records(
+    version_id: int, payload: BatchIdsPayload
+) -> Response:
+    return export_price_version(
+        version_id, ",".join(str(value) for value in payload.ids)
+    )
+
+
 @app.get("/api/price/history")
 def price_history(barcode: str = "") -> list[dict]:
     return price_store.get_history(barcode)
 
 
 @app.get("/api/price/versions/{version_id}/export")
-def export_price_version(version_id: int) -> Response:
+def export_price_version(version_id: int, ids: str = "") -> Response:
     try:
         version = price_store.get_version(version_id)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     all_rows = price_store.get_all_records(version_id)
-    normal_rows = [
-        row for row in all_rows if row["review_status"] == "正常"
-    ]
-    anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
+    selected = _parse_ids(ids)
+    if selected is not None:
+        all_rows = [row for row in all_rows if int(row["id"]) in selected]
+        normal_rows = all_rows
+        anomaly_rows: list[dict] = []
+    else:
+        normal_rows = [
+            row for row in all_rows if row["review_status"] == "正常"
+        ]
+        anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
 
     data = build_price_export(version, normal_rows, anomaly_rows)
-    filename = f"价格采集_清洗结果_{version['version_key']}.xlsx"
+    suffix = "_所选" if selected is not None else ""
+    filename = f"价格采集_清洗结果_{version['version_key']}{suffix}.xlsx"
     headers = {
         "Content-Disposition": (
             "attachment; filename*=UTF-8''" + quote(filename)

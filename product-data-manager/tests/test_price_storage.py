@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -89,7 +90,7 @@ def standard_rows() -> list[PriceRow]:
             210,
             190,
             180,
-            anomaly="当月零售价低于批发价",
+            anomaly="建议零售价低于批发价",
             status="待审核",
         ),
     ]
@@ -122,11 +123,32 @@ class PriceStorageTests(unittest.TestCase):
             {"超一类", "普一类"},
         )
         self.assertEqual(
-            summary["reason_counts"][0]["reason"], "当月零售价低于批发价"
+            summary["reason_counts"][0]["reason"], "建议零售价低于批发价"
         )
         self.assertAlmostEqual(
             summary["avg_retail_wholesale_diff"], 70.67, places=2
         )
+
+    def test_retired_retail_rule_is_cleaned_on_startup(self) -> None:
+        connection = sqlite3.connect(self.directory / "price.db")
+        try:
+            with connection:
+                connection.execute(
+                    """
+                    UPDATE price_records
+                    SET anomaly_reasons = '当月零售价低于批发价',
+                        review_status = '待审核'
+                    WHERE row_no = 4
+                    """
+                )
+        finally:
+            connection.close()
+
+        PriceStorage(self.directory / "price.db")
+        data = self.storage.query_records(self.version["id"])
+        target = next(item for item in data["items"] if item["row_no"] == 4)
+        self.assertEqual(target["anomaly_reasons"], "")
+        self.assertEqual(target["review_status"], "正常")
 
     def test_query_filters_and_sorting(self) -> None:
         version_id = self.version["id"]

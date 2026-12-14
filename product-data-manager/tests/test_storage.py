@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -125,6 +126,48 @@ class StorageTests(unittest.TestCase):
         self.assertEqual(summary["total_rows"], 2)
         self.assertEqual(summary["manufacturers"][0]["name"], "上海烟草")
         self.assertGreaterEqual(len(summary["reason_counts"]), 1)
+
+    def test_batch_review_and_delete_records(self) -> None:
+        version = self._seed(
+            [
+                row("021001015", "商品一", 230),
+                row("021001016", "商品二", 80),
+            ]
+        )
+        connection = sqlite3.connect(self.db_path)
+        try:
+            with connection:
+                connection.execute(
+                    """
+                    UPDATE products
+                    SET anomaly_reasons = '测试异常',
+                        review_status = '待审核'
+                    WHERE version_id = ?
+                    """,
+                    (version["id"],),
+                )
+        finally:
+            connection.close()
+
+        records = self.storage.get_all_products(version["id"])
+        ids = [record["id"] for record in records]
+        result = self.storage.batch_review(ids, "clear")
+        self.assertEqual(result["updated"], 2)
+        self.assertEqual(
+            self.storage.get_version(version["id"])["pending_rows"], 0
+        )
+
+        restored = self.storage.batch_review(ids, "restore")
+        self.assertEqual(restored["updated"], 2)
+        self.assertEqual(
+            self.storage.get_version(version["id"])["pending_rows"], 2
+        )
+
+        deleted = self.storage.delete_records([ids[0]])
+        self.assertEqual(deleted["deleted"], 1)
+        self.assertEqual(
+            self.storage.get_version(version["id"])["total_rows"], 1
+        )
 
     def test_delete_version_cascades(self) -> None:
         version = self._seed([row("021001015", "商品", 230)])

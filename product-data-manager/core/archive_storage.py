@@ -15,6 +15,7 @@ from .storage import (
     VersionExistsError,
     _escape_like,
     _now,
+    _values,
 )
 
 _ARCHIVE_RECORD_COLUMNS = """
@@ -278,11 +279,11 @@ class ArchiveStorage:
         version_id: int,
         *,
         search: str = "",
-        market_dept: str = "",
-        business_type: str = "",
-        terminal_category: str = "",
-        business_district: str = "",
-        status: str = "all",
+        market_dept: Any = "",
+        business_type: Any = "",
+        terminal_category: Any = "",
+        business_district: Any = "",
+        status: Any = "all",
         sort: str = "row_no",
         order: str = "asc",
         page: int = 1,
@@ -307,22 +308,28 @@ class ArchiveStorage:
             )
             params.extend([keyword] * 6)
 
-        if market_dept.strip():
-            where.append("market_dept = ?")
-            params.append(market_dept.strip())
-        if business_type.strip():
-            where.append("business_type = ?")
-            params.append(business_type.strip())
-        if terminal_category.strip():
-            where.append("terminal_category = ?")
-            params.append(terminal_category.strip())
-        if business_district.strip():
-            where.append("business_district = ?")
-            params.append(business_district.strip())
+        for column, value in (
+            ("market_dept", market_dept),
+            ("business_type", business_type),
+            ("terminal_category", terminal_category),
+            ("business_district", business_district),
+        ):
+            values = _values(value)
+            if values:
+                where.append(
+                    f"{column} IN ({','.join('?' for _ in values)})"
+                )
+                params.extend(values)
 
-        status_clause = _STATUS_CLAUSES.get(status)
-        if status_clause:
-            where.append(status_clause)
+        statuses = _values(status)
+        if statuses and "all" not in statuses:
+            clauses = [
+                _STATUS_CLAUSES[item]
+                for item in statuses
+                if item in _STATUS_CLAUSES
+            ]
+            if clauses:
+                where.append("(" + " OR ".join(clauses) + ")")
 
         sort_column = _SORT_COLUMNS.get(sort, "row_no")
         direction = "DESC" if order.lower() == "desc" else "ASC"
@@ -428,6 +435,75 @@ class ArchiveStorage:
             "version": self.get_version(version_id),
         }
 
+    def batch_review(self, record_ids: list[int], action: str) -> dict[str, Any]:
+        if action not in ("clear", "restore"):
+            raise ReviewError("不支持的操作类型")
+        ids = [int(value) for value in record_ids if value is not None]
+        if not ids:
+            return {"updated": 0, "skipped": 0}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT id, version_id, anomaly_reasons
+                FROM archive_records WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            version_ids = {int(row["version_id"]) for row in rows}
+            eligible = [
+                int(row["id"]) for row in rows if row["anomaly_reasons"]
+            ]
+            if eligible:
+                now = _now()
+                if action == "clear":
+                    connection.executemany(
+                        """
+                        UPDATE archive_records
+                        SET review_status = '正常', anomaly_cleared = 1,
+                            reviewed_at = ?
+                        WHERE id = ?
+                        """,
+                        [(now, record_id) for record_id in eligible],
+                    )
+                else:
+                    connection.executemany(
+                        """
+                        UPDATE archive_records
+                        SET review_status = '待审核', anomaly_cleared = 0,
+                            reviewed_at = NULL
+                        WHERE id = ?
+                        """,
+                        [(record_id,) for record_id in eligible],
+                    )
+            for version_id in version_ids:
+                self._refresh_stats(connection, version_id)
+        return {
+            "updated": len(eligible),
+            "skipped": len(ids) - len(eligible),
+        }
+
+    def delete_records(self, record_ids: list[int]) -> dict[str, Any]:
+        ids = [int(value) for value in record_ids if value is not None]
+        if not ids:
+            return {"deleted": 0}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT DISTINCT version_id FROM archive_records
+                WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            cursor = connection.execute(
+                f"DELETE FROM archive_records WHERE id IN ({placeholders})",
+                ids,
+            )
+            for row in rows:
+                self._refresh_stats(connection, int(row["version_id"]))
+        return {"deleted": cursor.rowcount}
+
     def _refresh_stats(self, connection: sqlite3.Connection, version_id: int) -> None:
         connection.execute(
             """
@@ -512,6 +588,18 @@ class ArchiveStorage:
                 """,
                 (version_id,),
             ).fetchone()["count"]
+            combos = connection.execute(
+                """
+                SELECT market_dept, business_type, terminal_category,
+                       business_district, COUNT(*) AS count
+                FROM archive_records
+                WHERE version_id = ?
+                GROUP BY market_dept, business_type,
+                         terminal_category, business_district
+                ORDER BY count DESC
+                """,
+                (version_id,),
+            ).fetchall()
             pending_reasons = connection.execute(
                 """
                 SELECT anomaly_reasons FROM archive_records
@@ -534,6 +622,7 @@ class ArchiveStorage:
             "business_types": [dict(row) for row in business_types],
             "terminal_categories": [dict(row) for row in terminal_categories],
             "business_districts": [dict(row) for row in business_districts],
+            "filter_options": [dict(row) for row in combos],
             "reason_counts": [
                 {"reason": reason, "count": count}
                 for reason, count in reason_counter.most_common()

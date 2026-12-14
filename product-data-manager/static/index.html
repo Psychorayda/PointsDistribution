@@ -18,61 +18,76 @@
       </div>
 
       <div class="module-switch" role="tablist" aria-label="数据模块">
-        <button class="module-btn active" data-module="center" type="button" role="tab" aria-selected="true">
-          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-            <path d="M4 5.5h6v5H4v-5Zm10 0h6v5h-6v-5ZM4 13.5h6v5H4v-5Zm10 0h6v5h-6v-5Z"
-                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-          </svg>
-          版本中心
-        </button>
-        <button class="module-btn" data-module="product" type="button" role="tab" aria-selected="false">
-          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-            <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 0v9m8-4.5L12 12 4 7.5M12 12v9"
-                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-          </svg>
-          商品信息
-        </button>
-        <button class="module-btn" data-module="customer" type="button" role="tab" aria-selected="false">
-          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-            <circle cx="9" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
-            <path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5M16 7.5a2.5 2.5 0 1 1 0 5M17 14.5c2.1.3 3.4 1.8 3.8 4"
-                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-          </svg>
-          客户积分
-        </button>
-        <button class="module-btn" data-module="archive" type="button" role="tab" aria-selected="false">
-          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-            <path d="M6 3.5h7l5 5V20a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20V5A1.5 1.5 0 0 1 7.5 3.5Z"
-                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-            <path d="M13 3.5v5h5M9 12h6M9 15.5h6M9 19h4"
-                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
-          </svg>
-          客户档案
-        </button>
-        <button class="module-btn" data-module="inventory" type="button" role="tab" aria-selected="false">
-          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-            <path d="M4 8.5 12 4l8 4.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8.5Z"
-                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-            <path d="M4 8.5 12 13l8-4.5M12 13v7"
-                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-          </svg>
-          商品库存
-        </button>
-        <button class="module-btn" data-module="price" type="button" role="tab" aria-selected="false">
-          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-            <path d="M4.5 12.5 12.5 4.5H20v7.5l-8 8-7.5-7.5Z"
-                  fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-            <circle cx="16" cy="8" r="1.4" fill="none" stroke="currentColor" stroke-width="1.6"/>
-          </svg>
-          采集价格
-        </button>
-        <button class="module-btn" data-module="points" type="button" role="tab" aria-selected="false">
-          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-            <path d="m12 3 2.4 5.2L20 9l-4 4 1 5.8-5-2.8-5 2.8 1-5.8-4-4 5.6-.8L12 3Z"
-                  fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
-          </svg>
-          商品积分
-        </button>
+        <div class="nav-group">
+          <span class="nav-group-title">周期与总览</span>
+          <button class="module-btn active" data-module="center" type="button" role="tab" aria-selected="true">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path d="M4 5.5h6v5H4v-5Zm10 0h6v5h-6v-5ZM4 13.5h6v5H4v-5Zm10 0h6v5h-6v-5Z"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            </svg>
+            版本中心
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <span class="nav-group-title">月度主数据</span>
+          <button class="module-btn" data-module="product" type="button" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Zm0 0v9m8-4.5L12 12 4 7.5M12 12v9"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            </svg>
+            商品信息
+          </button>
+          <button class="module-btn" data-module="archive" type="button" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path d="M6 3.5h7l5 5V20a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 20V5A1.5 1.5 0 0 1 7.5 3.5Z"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              <path d="M13 3.5v5h5M9 12h6M9 15.5h6M9 19h4"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+            客户档案
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <span class="nav-group-title">价格与积分</span>
+          <button class="module-btn" data-module="price" type="button" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path d="M4.5 12.5 12.5 4.5H20v7.5l-8 8-7.5-7.5Z"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              <circle cx="16" cy="8" r="1.4" fill="none" stroke="currentColor" stroke-width="1.6"/>
+            </svg>
+            采集价格
+          </button>
+          <button class="module-btn" data-module="points" type="button" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path d="m12 3 2.4 5.2L20 9l-4 4 1 5.8-5-2.8-5 2.8 1-5.8-4-4 5.6-.8L12 3Z"
+                    fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+            </svg>
+            商品积分
+          </button>
+        </div>
+
+        <div class="nav-group">
+          <span class="nav-group-title">周度更新</span>
+          <button class="module-btn" data-module="inventory" type="button" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <path d="M4 8.5 12 4l8 4.5V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V8.5Z"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+              <path d="M4 8.5 12 13l8-4.5M12 13v7"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+            </svg>
+            商品库存
+          </button>
+          <button class="module-btn" data-module="customer" type="button" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+              <circle cx="9" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5M16 7.5a2.5 2.5 0 1 1 0 5M17 14.5c2.1.3 3.4 1.8 3.8 4"
+                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+            </svg>
+            客户积分
+          </button>
+        </div>
       </div>
 
       <button id="uploadTrigger" class="upload-card" type="button">
@@ -126,12 +141,8 @@
         <header class="center-hero">
           <div>
             <span class="center-eyebrow">版本中心</span>
-            <h2>按周期管理所有数据版本</h2>
-            <p>先完成月度基线，再更新本周数据。系统会提示现在该传什么、下一步传什么、还差什么。</p>
-          </div>
-          <div class="center-hero-actions">
-            <button id="centerNewMonth" class="btn btn-ghost" type="button">新建大版本</button>
-            <button id="centerNewWeek" class="btn btn-primary" type="button">新建小版本</button>
+            <h2>按周期查看所有数据版本</h2>
+            <p>周期在「系统设置 · 访销日历」中提前设定；这里负责更新数据、显示异常与跳转浏览。</p>
           </div>
         </header>
 
@@ -145,12 +156,6 @@
             <select id="centerWeekSelect"></select>
           </label>
           <div id="centerCompletion" class="center-completion"></div>
-          <button id="centerDeleteWeek" class="icon-btn center-cycle-delete" type="button" title="删除当前小版本" aria-label="删除当前小版本">
-            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
-              <path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12M10 11v5M14 11v5"
-                    fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
-            </svg>
-          </button>
         </section>
 
         <section id="centerNext" class="center-next" aria-label="下一步操作"></section>
@@ -184,8 +189,19 @@
           </svg>
           <input id="searchInput" type="search" placeholder="搜索编码、名称、品牌或条码" autocomplete="off">
         </label>
-        <div id="filterGroup" class="filter-group"></div>
-        <button id="resetFilters" class="btn btn-ghost" type="button">重置</button>
+        <span class="toolbar-hint">筛选与排序请点击表头</span>
+        <button id="resetFilters" class="btn btn-ghost" type="button">重置筛选与排序</button>
+      </section>
+
+      <section id="batchBar" class="batch-bar hidden" aria-label="批量操作">
+        <span id="batchSelectionInfo">已选 0 项</span>
+        <button id="batchSelectAll" class="link-btn hidden" type="button">选择全部筛选结果</button>
+        <span class="batch-spacer"></span>
+        <button id="batchClearReview" class="btn btn-ghost btn-small" type="button">批量排除异常</button>
+        <button id="batchRestoreReview" class="btn btn-ghost btn-small" type="button">批量恢复待审核</button>
+        <button id="batchExport" class="btn btn-ghost btn-small" type="button">导出所选</button>
+        <button id="batchDelete" class="btn btn-danger-ghost btn-small" type="button">删除所选</button>
+        <button id="batchClear" class="btn btn-ghost btn-small" type="button">取消选择</button>
       </section>
 
       <section class="table-panel" aria-label="商品数据表格">
@@ -212,7 +228,22 @@
         <footer class="table-footer">
           <span id="pageInfo">—</span>
           <div class="pager">
+            <label class="page-size" for="pageSizeSelect">每页
+              <select id="pageSizeSelect">
+                <option value="20">20</option>
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
+              </select>
+              条
+            </label>
             <button id="prevPage" class="btn btn-ghost" type="button" disabled>上一页</button>
+            <span class="page-jump">
+              第
+              <input id="pageJumpInput" type="number" min="1" step="1" inputmode="numeric">
+              页
+              <button id="pageJumpGo" class="btn btn-ghost btn-small" type="button">跳转</button>
+            </span>
             <button id="nextPage" class="btn btn-ghost" type="button" disabled>下一页</button>
           </div>
         </footer>
@@ -235,12 +266,8 @@
               </svg>
               <input id="pointsSearch" type="search" placeholder="搜索商品名称、条码或生产厂商" autocomplete="off">
             </label>
-            <div id="pointsFilterGroup" class="filter-group"></div>
-            <label class="points-check" for="pointsInversionFilter">
-              <input id="pointsInversionFilter" type="checkbox">
-              仅看倒挂
-            </label>
-            <button id="pointsResetFilters" class="btn btn-ghost" type="button">重置</button>
+            <span class="toolbar-hint">筛选与排序请点击表头</span>
+            <button id="pointsResetFilters" class="btn btn-ghost" type="button">重置筛选与排序</button>
             <label class="points-cycle-field" for="pointsCycleSelect">
               <span>保存到</span>
               <select id="pointsCycleSelect"></select>
@@ -251,6 +278,7 @@
 
           <section id="pointsBatchBar" class="points-batch-bar hidden" aria-label="批量操作">
             <span id="pointsSelectionInfo">已选 0 项</span>
+            <button id="pointsSelectAll" class="link-btn hidden" type="button">选择全部筛选结果</button>
             <button id="pointsBatchEnable" class="btn btn-ghost btn-small" type="button">批量启用</button>
             <button id="pointsBatchDisable" class="btn btn-ghost btn-small" type="button">批量停用</button>
             <button id="pointsBatchManual" class="btn btn-ghost btn-small" type="button">批量人工赋分</button>
@@ -284,7 +312,22 @@
             <footer class="table-footer">
               <span id="pointsPageInfo">—</span>
               <div class="pager">
+                <label class="page-size" for="pointsPageSize">每页
+                  <select id="pointsPageSize">
+                    <option value="20">20</option>
+                    <option value="50" selected>50</option>
+                    <option value="100">100</option>
+                    <option value="200">200</option>
+                  </select>
+                  条
+                </label>
                 <button id="pointsPrevPage" class="btn btn-ghost" type="button" disabled>上一页</button>
+                <span class="page-jump">
+                  第
+                  <input id="pointsPageJump" type="number" min="1" step="1" inputmode="numeric">
+                  页
+                  <button id="pointsPageJumpGo" class="btn btn-ghost btn-small" type="button">跳转</button>
+                </span>
                 <button id="pointsNextPage" class="btn btn-ghost" type="button" disabled>下一页</button>
               </div>
             </footer>
@@ -311,12 +354,8 @@
               </svg>
               <input id="incentiveSearch" type="search" placeholder="搜索商品名称、条码或生产厂商" autocomplete="off">
             </label>
-            <div id="incentiveFilterGroup" class="filter-group"></div>
-            <label class="points-check" for="incentivePositiveFilter">
-              <input id="incentivePositiveFilter" type="checkbox">
-              仅看顺价 &gt; 0
-            </label>
-            <button id="incentiveResetFilters" class="btn btn-ghost" type="button">重置</button>
+            <span class="toolbar-hint">筛选与排序请点击表头</span>
+            <button id="incentiveResetFilters" class="btn btn-ghost" type="button">重置筛选与排序</button>
             <span class="points-spacer"></span>
             <button id="incentiveRetry" class="btn btn-ghost hidden" type="button">重试生成本期</button>
             <button id="incentiveSave" class="btn btn-primary" type="button" disabled>保存本期积分</button>
@@ -324,6 +363,7 @@
 
           <section id="incentiveBatchBar" class="points-batch-bar hidden" aria-label="激励商品批量操作">
             <span id="incentiveSelectionInfo">已选 0 项</span>
+            <button id="incentiveSelectAll" class="link-btn hidden" type="button">选择全部筛选结果</button>
             <button id="incentiveBatchEnable" class="btn btn-ghost btn-small" type="button">批量启用</button>
             <button id="incentiveBatchDisable" class="btn btn-ghost btn-small" type="button">批量停用</button>
             <button id="incentiveBatchManual" class="btn btn-ghost btn-small" type="button">批量允许人工赋分</button>
@@ -357,7 +397,22 @@
             <footer class="table-footer">
               <span id="incentivePageInfo">—</span>
               <div class="pager">
+                <label class="page-size" for="incentivePageSize">每页
+                  <select id="incentivePageSize">
+                    <option value="20">20</option>
+                    <option value="50" selected>50</option>
+                    <option value="100">100</option>
+                    <option value="200">200</option>
+                  </select>
+                  条
+                </label>
                 <button id="incentivePrevPage" class="btn btn-ghost" type="button" disabled>上一页</button>
+                <span class="page-jump">
+                  第
+                  <input id="incentivePageJump" type="number" min="1" step="1" inputmode="numeric">
+                  页
+                  <button id="incentivePageJumpGo" class="btn btn-ghost btn-small" type="button">跳转</button>
+                </span>
                 <button id="incentiveNextPage" class="btn btn-ghost" type="button" disabled>下一页</button>
               </div>
             </footer>
@@ -377,12 +432,47 @@
       <section id="settingsView" class="settings-view hidden" aria-label="系统设置">
         <div class="settings-layout">
           <nav class="settings-nav" aria-label="系统设置分类">
-            <button class="settings-nav-item active" type="button" aria-current="page">
+            <button class="settings-nav-item active" type="button" data-settings-section="calendar" aria-current="page">
+              访销日历
+            </button>
+            <button class="settings-nav-item" type="button" data-settings-section="point-range">
               积分区间
             </button>
           </nav>
 
-          <div class="settings-content">
+          <div id="calendarPane" class="settings-content">
+            <header class="settings-head calendar-head">
+              <div>
+                <h2>访销日历</h2>
+                <p>提前设定月度大版本与周度小版本的时间范围、名称、描述和备注；设定好的周期会在日历上特殊显示。</p>
+              </div>
+              <div class="settings-actions calendar-nav">
+                <button id="calendarPrev" class="icon-btn" type="button" aria-label="上一个月">‹</button>
+                <strong id="calendarTitle">—</strong>
+                <button id="calendarNext" class="icon-btn" type="button" aria-label="下一个月">›</button>
+                <button id="calendarToday" class="btn btn-ghost btn-small" type="button">今天</button>
+                <button id="calendarNewMonth" class="btn btn-ghost btn-small" type="button">新建大版本</button>
+                <button id="calendarNewWeek" class="btn btn-primary btn-small" type="button">新建小版本</button>
+              </div>
+            </header>
+
+            <div class="calendar-legend">
+              <span><i class="legend-dot is-month"></i>月度大版本</span>
+              <span><i class="legend-dot is-week"></i>周度小版本</span>
+              <span><i class="legend-dot is-ready"></i>已有数据</span>
+              <span><i class="legend-dot is-anomaly"></i>有异常</span>
+              <span class="calendar-hint">点击日期新建周度小版本；点击已有周期查看或编辑</span>
+            </div>
+
+            <div class="calendar-body">
+              <div id="calendarGrid" class="calendar-grid"></div>
+              <aside id="calendarDetail" class="calendar-detail">
+                <div class="calendar-detail-empty">选择一个周期查看详情</div>
+              </aside>
+            </div>
+          </div>
+
+          <div id="pointRangePane" class="settings-content hidden">
             <header class="settings-head">
               <div>
                 <h2>积分区间</h2>
@@ -502,29 +592,40 @@
   </div>
 
   <div id="cycleOverlay" class="modal-overlay hidden">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="cycleTitle">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="cycleTitle">
       <h2 id="cycleTitle">新建月度大版本</h2>
       <p id="cycleText">月度大版本是本月所有数据的基础容器。</p>
       <input id="cycleLevel" type="hidden">
-      <label id="cycleMonthField" class="date-field" for="cycleMonth">
-        <span>所属月份</span>
-        <input id="cycleMonth" type="month">
-      </label>
-      <label id="cycleParentField" class="date-field hidden" for="cycleParent">
-        <span>所属大版本</span>
-        <select id="cycleParent"></select>
-      </label>
-      <label id="cycleStartField" class="date-field" for="cycleStart">
-        <span>周期开始</span>
-        <input id="cycleStart" type="date">
-      </label>
-      <label id="cycleEndField" class="date-field" for="cycleEnd">
-        <span>周期结束</span>
-        <input id="cycleEnd" type="date">
-      </label>
+      <input id="cycleId" type="hidden">
+      <div class="wizard-grid">
+        <label id="cycleMonthField" class="date-field" for="cycleMonth">
+          <span>所属月份（用于快速填充起止）</span>
+          <input id="cycleMonth" type="month">
+        </label>
+        <label id="cycleParentField" class="date-field hidden" for="cycleParent">
+          <span>所属大版本</span>
+          <select id="cycleParent"></select>
+        </label>
+        <label id="cycleStartField" class="date-field" for="cycleStart">
+          <span>周期开始</span>
+          <input id="cycleStart" type="date">
+        </label>
+        <label id="cycleEndField" class="date-field" for="cycleEnd">
+          <span>周期结束</span>
+          <input id="cycleEnd" type="date">
+        </label>
+      </div>
       <label class="date-field" for="cycleLabel">
         <span>显示名称（可选）</span>
         <input id="cycleLabel" type="text" placeholder="如：12月第1周">
+      </label>
+      <label class="date-field" for="cycleDescription">
+        <span>描述（可选）</span>
+        <textarea id="cycleDescription" rows="2" placeholder="例如：本月基线数据版本"></textarea>
+      </label>
+      <label class="date-field" for="cycleRemark">
+        <span>备注（可选）</span>
+        <textarea id="cycleRemark" rows="2" placeholder="补充说明、责任人等"></textarea>
       </label>
       <div id="cycleError" class="settings-error hidden"></div>
       <div class="modal-actions">
@@ -532,6 +633,23 @@
         <button id="cycleConfirm" class="btn btn-primary" type="button">创建</button>
       </div>
     </div>
+  </div>
+
+  <div id="filterPopover" class="filter-popover hidden" role="dialog" aria-label="筛选条件">
+    <header class="filter-popover-head">
+      <strong id="filterPopoverTitle">筛选</strong>
+      <button id="filterPopoverClose" class="icon-btn" type="button" aria-label="关闭筛选">
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+          <path d="m6 6 12 12M18 6 6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </header>
+    <input id="filterPopoverSearch" class="filter-popover-search" type="search" placeholder="搜索选项">
+    <div id="filterPopoverOptions" class="filter-popover-options"></div>
+    <footer class="filter-popover-actions">
+      <button id="filterPopoverClear" class="btn btn-ghost btn-small" type="button">清空</button>
+      <button id="filterPopoverApply" class="btn btn-primary btn-small" type="button">确认</button>
+    </footer>
   </div>
 
   <div id="wizardOverlay" class="modal-overlay hidden">

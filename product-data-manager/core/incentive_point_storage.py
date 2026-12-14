@@ -94,6 +94,8 @@ CREATE TABLE IF NOT EXISTS incentive_point_entries (
     previous_points INTEGER NOT NULL DEFAULT 0,
     estimated_points INTEGER NOT NULL DEFAULT 0,
     current_points INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER,
+    sort_order INTEGER,
     FOREIGN KEY (small_version_id)
         REFERENCES incentive_point_small_versions(id) ON DELETE CASCADE,
     FOREIGN KEY (item_id) REFERENCES incentive_point_items(id)
@@ -144,6 +146,18 @@ class IncentivePointStorage:
     def _init_schema(self) -> None:
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
+            columns = {
+                row["name"]
+                for row in connection.execute(
+                    "PRAGMA table_info(incentive_point_entries)"
+                ).fetchall()
+            }
+            for name in ("priority", "sort_order"):
+                if name not in columns:
+                    connection.execute(
+                        f"ALTER TABLE incentive_point_entries "
+                        f"ADD COLUMN {name} INTEGER"
+                    )
             connection.execute(
                 """
                 INSERT INTO incentive_point_settings (id, enabled_at)
@@ -524,6 +538,8 @@ class IncentivePointStorage:
                     previous_points,
                     estimated,
                     current,
+                    previous.get("priority") if previous else None,
+                    previous.get("sort_order") if previous else None,
                 )
             )
         if values:
@@ -531,8 +547,9 @@ class IncentivePointStorage:
                 """
                 INSERT INTO incentive_point_entries (
                     small_version_id, item_id, is_enabled, is_manual,
-                    previous_points, estimated_points, current_points
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    previous_points, estimated_points, current_points,
+                    priority, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 values,
             )
@@ -795,14 +812,25 @@ class IncentivePointStorage:
                         )
                 else:
                     current = estimated
+                priority = old["priority"] if old else None
+                sort_order = old["sort_order"] if old else None
+                if "priority" in submission:
+                    priority = self._parse_priority(
+                        submission.get("priority")
+                    )
+                if "sort_order" in submission:
+                    sort_order = self._parse_priority(
+                        submission.get("sort_order")
+                    )
                 if old is None:
                     connection.execute(
                         """
                         INSERT INTO incentive_point_entries (
                             small_version_id, item_id, is_enabled,
                             is_manual, previous_points,
-                            estimated_points, current_points
-                        ) VALUES (?, ?, ?, ?, 0, ?, ?)
+                            estimated_points, current_points,
+                            priority, sort_order
+                        ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
                         """,
                         (
                             period_id,
@@ -811,6 +839,8 @@ class IncentivePointStorage:
                             is_manual,
                             estimated,
                             current,
+                            priority,
+                            sort_order,
                         ),
                     )
                 else:
@@ -818,7 +848,8 @@ class IncentivePointStorage:
                         """
                         UPDATE incentive_point_entries
                         SET is_enabled = ?, is_manual = ?,
-                            estimated_points = ?, current_points = ?
+                            estimated_points = ?, current_points = ?,
+                            priority = ?, sort_order = ?
                         WHERE id = ?
                         """,
                         (
@@ -826,6 +857,8 @@ class IncentivePointStorage:
                             is_manual,
                             estimated,
                             current,
+                            priority,
+                            sort_order,
                             int(old["id"]),
                         ),
                     )
@@ -843,6 +876,19 @@ class IncentivePointStorage:
         return self.get_detail(nurture_version_id)
 
     # ---------- export ----------
+
+    def _parse_priority(self, value: Any) -> int | None:
+        if value is None or value == "":
+            return None
+        if isinstance(value, bool):
+            raise IncentivePointError("优先级必须为非负整数")
+        try:
+            number = int(value)
+        except (TypeError, ValueError) as exc:
+            raise IncentivePointError("优先级必须为非负整数") from exc
+        if number < 0:
+            raise IncentivePointError("优先级不能为负数")
+        return number
 
     def get_export_data(self, period_id: int) -> dict[str, Any]:
         data = self.get_period(period_id)
@@ -894,6 +940,7 @@ class IncentivePointStorage:
                 e.id AS entry_id, e.item_id, e.small_version_id,
                 e.is_enabled, e.is_manual, e.previous_points,
                 e.estimated_points, e.current_points,
+                e.priority, e.sort_order,
                 i.seq, i.price_record_id, i.row_no, i.barcode, i.name,
                 i.manufacturer, i.price_class, i.price_subclass,
                 i.wholesale_price, i.market_circulation_price, i.spread,

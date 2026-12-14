@@ -158,6 +158,49 @@ class VersionCenterStorageTest(unittest.TestCase):
 
     # ---------- dependencies ----------
 
+    def test_custom_month_range_description_and_calendar(self) -> None:
+        month = self.store.create_cycle(
+            "month",
+            period_start="2026-12-05",
+            period_end="2027-01-04",
+            label="跨月访销",
+            description="基线",
+            remark="备注",
+        )
+        self.assertEqual(month["period_start"], "2026-12-05")
+        self.assertEqual(month["period_end"], "2027-01-04")
+        self.assertEqual(month["description"], "基线")
+        self.assertEqual(month["remark"], "备注")
+        self.assertEqual(month["period_key"], "2026-12-05")
+
+        week = self.store.create_cycle(
+            "week",
+            period_start="2026-12-07",
+            period_end="2026-12-13",
+            parent_id=int(month["id"]),
+        )
+        calendar = self.store.calendar("2026-12-01", "2026-12-31")
+        labels = {item["label"] for item in calendar["cycles"]}
+        self.assertIn("跨月访销", labels)
+        self.assertIn(week["label"], labels)
+
+        updated = self.store.update_cycle(
+            int(month["id"]),
+            label="改名",
+            description="新描述",
+            period_end="2027-01-06",
+        )
+        self.assertEqual(updated["label"], "改名")
+        self.assertEqual(updated["description"], "新描述")
+        self.assertEqual(updated["period_end"], "2027-01-06")
+
+        with self.assertRaises(Exception):
+            self.store.create_cycle(
+                "month",
+                period_start="2026-12-20",
+                period_end="2027-01-20",
+            )
+
     def test_inventory_requires_product(self) -> None:
         month = self.month_cycle()
         week = self.week_cycle(int(month["id"]))
@@ -290,7 +333,7 @@ class VersionCenterStorageTest(unittest.TestCase):
         self.assertIsNotNone(customer_row["cycle_id"])
         months = migrated.list_cycles("month")
         self.assertEqual(len(months), 1)
-        self.assertEqual(months[0]["period_key"], "2026-12")
+        self.assertEqual(months[0]["period_key"], "2026-12-01")
         weeks = migrated.list_cycles("week")
         self.assertGreaterEqual(len(weeks), 1)
         overview = migrated.overview(int(months[0]["id"]))

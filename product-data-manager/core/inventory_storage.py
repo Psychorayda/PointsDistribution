@@ -14,6 +14,7 @@ from .storage import (
     ReviewError,
     VersionExistsError,
     _now,
+    _values,
 )
 
 _RECORD_COLUMNS = """
@@ -230,6 +231,7 @@ class InventoryStorage:
         )
 
         keyword = search.strip().lower()
+        statuses = _values(status)
         filtered: list[dict[str, Any]] = []
         for item in items:
             if keyword and (
@@ -237,12 +239,16 @@ class InventoryStorage:
                 and keyword not in str(item["name"]).lower()
             ):
                 continue
-            if status == "normal" and item["review_status"] != "正常":
-                continue
-            if status == "pending" and item["review_status"] != "待审核":
-                continue
-            if status == "cleared" and not item["anomaly_cleared"]:
-                continue
+            if statuses and "all" not in statuses:
+                matched = False
+                if "normal" in statuses and item["review_status"] == "正常":
+                    matched = True
+                if "pending" in statuses and item["review_status"] == "待审核":
+                    matched = True
+                if "cleared" in statuses and item["anomaly_cleared"]:
+                    matched = True
+                if not matched:
+                    continue
             filtered.append(item)
 
         field = sort if sort in _SORTABLE else "row_no"
@@ -362,6 +368,75 @@ class InventoryStorage:
             "record": self.get_record(record_id),
             "version": self.get_version(version_id),
         }
+
+    def batch_review(self, record_ids: list[int], action: str) -> dict[str, Any]:
+        if action not in ("clear", "restore"):
+            raise ReviewError("不支持的操作类型")
+        ids = [int(value) for value in record_ids if value is not None]
+        if not ids:
+            return {"updated": 0, "skipped": 0}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT id, version_id, anomaly_reasons
+                FROM inventory_records WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            version_ids = {int(row["version_id"]) for row in rows}
+            eligible = [
+                int(row["id"]) for row in rows if row["anomaly_reasons"]
+            ]
+            if eligible:
+                now = _now()
+                if action == "clear":
+                    connection.executemany(
+                        """
+                        UPDATE inventory_records
+                        SET review_status = '正常', anomaly_cleared = 1,
+                            reviewed_at = ?
+                        WHERE id = ?
+                        """,
+                        [(now, record_id) for record_id in eligible],
+                    )
+                else:
+                    connection.executemany(
+                        """
+                        UPDATE inventory_records
+                        SET review_status = '待审核', anomaly_cleared = 0,
+                            reviewed_at = NULL
+                        WHERE id = ?
+                        """,
+                        [(record_id,) for record_id in eligible],
+                    )
+            for version_id in version_ids:
+                self._refresh_stats(connection, version_id)
+        return {
+            "updated": len(eligible),
+            "skipped": len(ids) - len(eligible),
+        }
+
+    def delete_records(self, record_ids: list[int]) -> dict[str, Any]:
+        ids = [int(value) for value in record_ids if value is not None]
+        if not ids:
+            return {"deleted": 0}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT DISTINCT version_id FROM inventory_records
+                WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            cursor = connection.execute(
+                f"DELETE FROM inventory_records WHERE id IN ({placeholders})",
+                ids,
+            )
+            for row in rows:
+                self._refresh_stats(connection, int(row["version_id"]))
+        return {"deleted": cursor.rowcount}
 
     # ---------- summary ----------
 

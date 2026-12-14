@@ -351,5 +351,49 @@ class ProductPointStorageTests(unittest.TestCase):
         self.assertEqual(detail["entries"][0]["base_points"], 8)
 
 
+    def test_priority_is_saved_and_inherited_by_next_period(self) -> None:
+        version = self.create_points(
+            "2026-11",
+            [
+                make_row(1, "甲", "6900000000001", "超一类", 201.4, 170),
+                make_row(2, "乙", "6900000000002", "二类", 100, 120),
+            ],
+        )
+        detail = self.storage.get_version_detail(version["id"])
+        payload = []
+        for index, entry in enumerate(detail["entries"]):
+            payload.append(
+                {
+                    "item_id": entry["item_id"],
+                    "is_enabled": True,
+                    "is_manual": False,
+                    "current_points": entry["current_points"],
+                    "priority": 5 if index == 0 else 2,
+                    "sort_order": 2 if index == 0 else 1,
+                }
+            )
+        saved = self.storage.save_version(
+            version["id"], payload, version_date="2026-11-08"
+        )
+        small_id = saved["current_small_version"]["id"]
+        saved_entries = self.storage.get_small_version(small_id)["entries"]
+        self.assertEqual(saved_entries[0]["priority"], 5)
+        self.assertEqual(saved_entries[1]["sort_order"], 1)
+
+        next_version = self.create_points(
+            "2026-12",
+            [
+                make_row(1, "甲", "6900000000001", "超一类", 201.4, 170),
+                make_row(2, "乙", "6900000000002", "二类", 100, 120),
+            ],
+        )
+        draft = self.storage.get_version_detail(next_version["id"])
+        draft_priority = {
+            entry["barcode"]: entry["priority"] for entry in draft["entries"]
+        }
+        self.assertEqual(draft_priority["6900000000001"], 5)
+        self.assertEqual(draft_priority["6900000000002"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

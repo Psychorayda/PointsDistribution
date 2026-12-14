@@ -4,6 +4,7 @@ import os
 import sqlite3
 from collections import Counter
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -14,6 +15,7 @@ from .storage import (
     ReviewError,
     VersionExistsError,
     _now,
+    _values,
 )
 
 _RECORD_COLUMNS = """
@@ -117,6 +119,7 @@ class PriceStorage:
     def _init_schema(self) -> None:
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
+            self._migrate_retail_rule(connection)
             version_ids = [
                 row["id"]
                 for row in connection.execute(
@@ -125,6 +128,36 @@ class PriceStorage:
             ]
             for version_id in version_ids:
                 self._refresh_stats(connection, version_id)
+
+    def _migrate_retail_rule(self, connection: sqlite3.Connection) -> None:
+        """零售价低于批发价不再视为异常，清理历史原因标记。"""
+        reason = "当月零售价低于批发价"
+        rows = connection.execute(
+            """
+            SELECT id, anomaly_reasons, review_status
+            FROM price_records
+            WHERE anomaly_reasons LIKE ?
+            """,
+            (f"%{reason}%",),
+        ).fetchall()
+        for row in rows:
+            parts = [
+                item.strip()
+                for item in str(row["anomaly_reasons"]).split("；")
+                if item.strip() and item.strip() != reason
+            ]
+            new_reasons = "；".join(parts)
+            new_status = row["review_status"]
+            if not parts and new_status == "待审核":
+                new_status = "正常"
+            connection.execute(
+                """
+                UPDATE price_records
+                SET anomaly_reasons = ?, review_status = ?
+                WHERE id = ?
+                """,
+                (new_reasons, new_status, int(row["id"])),
+            )
 
     # ---------- versions ----------
 
@@ -136,9 +169,29 @@ class PriceStorage:
             ).fetchone()
             return row is not None
 
+    def _strip_retired_reason(self, row: Any) -> Any:
+        reason = "当月零售价低于批发价"
+        reasons = str(row.anomaly_reasons or "")
+        if reason not in reasons:
+            return row
+        parts = [
+            item.strip()
+            for item in reasons.split("；")
+            if item.strip() and item.strip() != reason
+        ]
+        status = row.review_status
+        if not parts and status == "待审核":
+            status = "正常"
+        return replace(
+            row,
+            anomaly_reasons="；".join(parts),
+            review_status=status,
+        )
+
     def create_version(self, result: PriceCleanResult) -> dict[str, Any]:
-        total = result.total_rows
-        pending = result.pending_rows
+        rows = [self._strip_retired_reason(row) for row in result.rows]
+        total = len(rows)
+        pending = sum(1 for row in rows if row.review_status == "待审核")
         normal = total - pending
         try:
             with self._connection() as connection:
@@ -203,7 +256,7 @@ class PriceStorage:
                             row.anomaly_reasons,
                             row.review_status,
                         )
-                        for row in result.rows
+                        for row in rows
                     ],
                 )
         except sqlite3.IntegrityError as exc:
@@ -272,6 +325,10 @@ class PriceStorage:
         items = self._enrich(records)
 
         keyword = search.strip().lower()
+        manufacturers = _values(manufacturer)
+        price_classes = _values(price_class)
+        relations = _values(relation)
+        statuses = _values(status)
         filtered: list[dict[str, Any]] = []
         for item in items:
             if keyword and not (
@@ -280,18 +337,24 @@ class PriceStorage:
                 or keyword in str(item["manufacturer"]).lower()
             ):
                 continue
-            if manufacturer and item["manufacturer"] != manufacturer:
+            if manufacturers and item["manufacturer"] not in manufacturers:
                 continue
-            if price_class and item["price_class"] != price_class:
+            if price_classes and item["price_class"] not in price_classes:
                 continue
-            if not _match_relation(item, relation):
+            if relations and not any(
+                _match_relation(item, value) for value in relations
+            ):
                 continue
-            if status == "normal" and item["review_status"] != "正常":
-                continue
-            if status == "pending" and item["review_status"] != "待审核":
-                continue
-            if status == "cleared" and not item["anomaly_cleared"]:
-                continue
+            if statuses and "all" not in statuses:
+                matched = False
+                if "normal" in statuses and item["review_status"] == "正常":
+                    matched = True
+                if "pending" in statuses and item["review_status"] == "待审核":
+                    matched = True
+                if "cleared" in statuses and item["anomaly_cleared"]:
+                    matched = True
+                if not matched:
+                    continue
             filtered.append(item)
 
         field = sort if sort in _SORTABLE else "row_no"
@@ -414,6 +477,75 @@ class PriceStorage:
             "version": self.get_version(version_id),
         }
 
+    def batch_review(self, record_ids: list[int], action: str) -> dict[str, Any]:
+        if action not in ("clear", "restore"):
+            raise ReviewError("不支持的操作类型")
+        ids = [int(value) for value in record_ids if value is not None]
+        if not ids:
+            return {"updated": 0, "skipped": 0}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT id, version_id, anomaly_reasons
+                FROM price_records WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            version_ids = {int(row["version_id"]) for row in rows}
+            eligible = [
+                int(row["id"]) for row in rows if row["anomaly_reasons"]
+            ]
+            if eligible:
+                now = _now()
+                if action == "clear":
+                    connection.executemany(
+                        """
+                        UPDATE price_records
+                        SET review_status = '正常', anomaly_cleared = 1,
+                            reviewed_at = ?
+                        WHERE id = ?
+                        """,
+                        [(now, record_id) for record_id in eligible],
+                    )
+                else:
+                    connection.executemany(
+                        """
+                        UPDATE price_records
+                        SET review_status = '待审核', anomaly_cleared = 0,
+                            reviewed_at = NULL
+                        WHERE id = ?
+                        """,
+                        [(record_id,) for record_id in eligible],
+                    )
+            for version_id in version_ids:
+                self._refresh_stats(connection, version_id)
+        return {
+            "updated": len(eligible),
+            "skipped": len(ids) - len(eligible),
+        }
+
+    def delete_records(self, record_ids: list[int]) -> dict[str, Any]:
+        ids = [int(value) for value in record_ids if value is not None]
+        if not ids:
+            return {"deleted": 0}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT DISTINCT version_id FROM price_records
+                WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            cursor = connection.execute(
+                f"DELETE FROM price_records WHERE id IN ({placeholders})",
+                ids,
+            )
+            for row in rows:
+                self._refresh_stats(connection, int(row["version_id"]))
+        return {"deleted": cursor.rowcount}
+
     # ---------- summary ----------
 
     def get_summary(self, version_id: int) -> dict[str, Any]:
@@ -446,6 +578,16 @@ class PriceStorage:
                 """,
                 (version_id,),
             ).fetchall()
+            combos = connection.execute(
+                """
+                SELECT manufacturer, price_class, COUNT(*) AS count
+                FROM price_records
+                WHERE version_id = ?
+                GROUP BY manufacturer, price_class
+                ORDER BY count DESC
+                """,
+                (version_id,),
+            ).fetchall()
 
         reason_counter: Counter[str] = Counter()
         for row in pending_reasons:
@@ -458,6 +600,7 @@ class PriceStorage:
             **version,
             "manufacturers": [dict(row) for row in manufacturers],
             "price_classes": [dict(row) for row in price_classes],
+            "filter_options": [dict(row) for row in combos],
             "reason_counts": [
                 {"reason": reason, "count": count}
                 for reason, count in reason_counter.most_common()

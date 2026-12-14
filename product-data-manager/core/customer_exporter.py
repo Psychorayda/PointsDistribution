@@ -29,6 +29,8 @@ COLUMN_WIDTHS = {
     "累计过期积分": 13,
     "当前可用积分": 13,
     "即将过期积分": 13,
+    "积分档位": 10,
+    "积分区间": 14,
     "异常原因": 44,
     "审核状态": 22,
 }
@@ -54,12 +56,19 @@ def build_customer_export(
 
     _write_sheet(
         result_sheet,
-        list(CUSTOMER_FIELDS),
+        [*CUSTOMER_FIELDS, "积分档位", "积分区间"],
         [_export_values(row) for row in normal_rows],
     )
 
     anomaly_sheet = workbook.create_sheet("异常明细")
-    anomaly_headers = ["原行号", *CUSTOMER_FIELDS, "异常原因", "审核状态"]
+    anomaly_headers = [
+        "原行号",
+        *CUSTOMER_FIELDS,
+        "积分档位",
+        "积分区间",
+        "异常原因",
+        "审核状态",
+    ]
     anomaly_values = []
     for row in anomaly_rows:
         status = (
@@ -96,6 +105,8 @@ def _export_values(row: dict[str, Any]) -> list[Any]:
         row.get("expired_points"),
         row.get("available_points"),
         row.get("expiring_points"),
+        row.get("point_tier"),
+        row.get("point_range_label", ""),
     ]
 
 

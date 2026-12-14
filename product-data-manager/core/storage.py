@@ -47,7 +47,10 @@ _SORT_COLUMNS = {
     "retail_price": "retail_price",
     "price_class": "price_class",
     "review_status": "review_status",
+    "tag": "tag",
 }
+
+_TAG_RANK = {"培育": 1, "激励": 2, "异常": 3, "无": 4}
 
 _STATUS_CLAUSES = {
     "normal": "review_status = '正常'",
@@ -101,6 +104,16 @@ def _now() -> str:
 
 def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _values(value: Any) -> list[str]:
+    """把单值/数组筛选参数统一成去空字符串列表。"""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    text = str(value).strip()
+    return [text] if text else []
 
 
 class Storage:
@@ -237,9 +250,10 @@ class Storage:
         version_id: int,
         *,
         search: str = "",
-        manufacturer: str = "",
-        price_class: str = "",
-        status: str = "all",
+        manufacturer: Any = "",
+        price_class: Any = "",
+        tags: Any = "",
+        status: Any = "all",
         sort: str = "row_no",
         order: str = "asc",
         page: int = 1,
@@ -247,66 +261,184 @@ class Storage:
     ) -> dict[str, Any]:
         self.get_version(version_id)
 
-        where = ["version_id = ?"]
-        params: list[Any] = [version_id]
-
-        if search.strip():
-            keyword = f"%{_escape_like(search.strip())}%"
-            where.append(
-                """(
-                    code LIKE ? ESCAPE '\\' OR name LIKE ? ESCAPE '\\'
-                    OR manufacturer LIKE ? ESCAPE '\\' OR brand LIKE ? ESCAPE '\\'
-                    OR pack_barcode LIKE ? ESCAPE '\\' OR carton_barcode LIKE ? ESCAPE '\\'
-                )"""
-            )
-            params.extend([keyword] * 6)
-
-        if manufacturer.strip():
-            where.append("manufacturer = ?")
-            params.append(manufacturer.strip())
-
-        if price_class.strip():
-            where.append("price_class = ?")
-            params.append(price_class.strip())
-
-        status_clause = _STATUS_CLAUSES.get(status)
-        if status_clause:
-            where.append(status_clause)
-
-        sort_column = _SORT_COLUMNS.get(sort, "row_no")
-        direction = "DESC" if order.lower() == "desc" else "ASC"
-        if sort_column.endswith("_price"):
-            order_by = f"({sort_column} IS NULL) ASC, {sort_column} {direction}"
-        else:
-            order_by = f"{sort_column} {direction}"
-
-        where_sql = " AND ".join(where)
-        page = max(1, page)
-        page_size = min(max(1, page_size), 500)
-        offset = (page - 1) * page_size
+        manufacturers = _values(manufacturer)
+        price_classes = _values(price_class)
+        tag_values = _values(tags)
+        statuses = _values(status)
+        keyword = search.strip().lower()
 
         with self._connection() as connection:
-            total = connection.execute(
-                f"SELECT COUNT(*) AS total FROM products WHERE {where_sql}",
-                params,
-            ).fetchone()["total"]
             rows = connection.execute(
                 f"""
                 SELECT {_PRODUCT_COLUMNS}
                 FROM products
-                WHERE {where_sql}
-                ORDER BY {order_by}, id ASC
-                LIMIT ? OFFSET ?
+                WHERE version_id = ?
+                ORDER BY row_no ASC, id ASC
                 """,
-                [*params, page_size, offset],
+                (version_id,),
             ).fetchall()
+            tag_map = self._tag_map(connection, version_id)
+
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            tag = tag_map.get(str(item.get("carton_barcode") or ""), "无")
+            item["tag"] = tag
+            item["tag_anomaly"] = tag == "异常"
+            if keyword and not any(
+                keyword in str(item.get(field) or "").lower()
+                for field in (
+                    "code",
+                    "name",
+                    "manufacturer",
+                    "brand",
+                    "pack_barcode",
+                    "carton_barcode",
+                )
+            ):
+                continue
+            if manufacturers and item["manufacturer"] not in manufacturers:
+                continue
+            if price_classes and item["price_class"] not in price_classes:
+                continue
+            if tag_values and tag not in tag_values:
+                continue
+            if statuses and "all" not in statuses:
+                matched = False
+                if "normal" in statuses and item["review_status"] == "正常":
+                    matched = True
+                if "pending" in statuses and item["review_status"] == "待审核":
+                    matched = True
+                if "cleared" in statuses and int(
+                    item["anomaly_cleared"] or 0
+                ) == 1:
+                    matched = True
+                if not matched:
+                    continue
+            items.append(item)
+
+        field = sort if sort in _SORT_COLUMNS else "row_no"
+        descending = order.lower() == "desc"
+
+        def sort_key(item: dict[str, Any]) -> Any:
+            value = item.get(field)
+            if field == "tag":
+                value = _TAG_RANK.get(str(value), 9)
+            return value.lower() if isinstance(value, str) else value
+
+        non_null = [item for item in items if item.get(field) is not None]
+        nulls = [item for item in items if item.get(field) is None]
+        non_null.sort(key=sort_key, reverse=descending)
+        items = non_null + nulls
+
+        total = len(items)
+        page = max(1, page)
+        page_size = min(max(1, page_size), 500)
+        if total and (page - 1) * page_size >= total:
+            page = max(1, (total + page_size - 1) // page_size)
+        start = (page - 1) * page_size
 
         return {
-            "items": [dict(row) for row in rows],
-            "total": int(total),
+            "items": items[start : start + page_size],
+            "total": total,
             "page": page,
             "page_size": page_size,
         }
+
+    def _tag_map(
+        self, connection: sqlite3.Connection, version_id: int
+    ) -> dict[str, str]:
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(versions)"
+            ).fetchall()
+        }
+        if "cycle_id" not in columns:
+            return {}
+        exists = connection.execute(
+            """
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = 'product_point_versions'
+            """
+        ).fetchone()
+        if exists is None:
+            return {}
+        row = connection.execute(
+            "SELECT cycle_id FROM versions WHERE id = ?", (version_id,)
+        ).fetchone()
+        cycle_id = row["cycle_id"] if row is not None else None
+        if cycle_id is None:
+            return {}
+        point_version = connection.execute(
+            """
+            SELECT id FROM product_point_versions
+            WHERE cycle_id = ?
+            ORDER BY version_key DESC, id DESC LIMIT 1
+            """,
+            (int(cycle_id),),
+        ).fetchone()
+        if point_version is None:
+            return {}
+        small = connection.execute(
+            """
+            SELECT id FROM product_point_small_versions
+            WHERE version_id = ?
+            ORDER BY version_date DESC, revision DESC, id DESC LIMIT 1
+            """,
+            (int(point_version["id"]),),
+        ).fetchone()
+        if small is None:
+            return {}
+
+        nurture_barcodes = {
+            str(row["barcode"] or "")
+            for row in connection.execute(
+                """
+                SELECT i.barcode
+                FROM product_point_entries e
+                JOIN product_point_items i ON i.id = e.item_id
+                WHERE e.small_version_id = ? AND e.is_enabled = 1
+                """,
+                (int(small["id"]),),
+            ).fetchall()
+        }
+        incentive_period = connection.execute(
+            """
+            SELECT version_id FROM incentive_point_small_versions
+            WHERE nurture_small_version_id = ?
+            ORDER BY version_date DESC, revision DESC, id DESC LIMIT 1
+            """,
+            (int(small["id"]),),
+        ).fetchone()
+        incentive_barcodes: set[str] = set()
+        if incentive_period is not None:
+            incentive_barcodes = {
+                str(row["barcode"] or "")
+                for row in connection.execute(
+                    """
+                    SELECT i.barcode
+                    FROM incentive_point_entries e
+                    JOIN incentive_point_items i ON i.id = e.item_id
+                    WHERE e.small_version_id = ? AND e.is_enabled = 1
+                    """,
+                    (int(incentive_period["version_id"]),),
+                ).fetchall()
+            }
+
+        result: dict[str, str] = {}
+        for barcode in nurture_barcodes | incentive_barcodes:
+            if not barcode:
+                continue
+            in_nurture = barcode in nurture_barcodes
+            in_incentive = barcode in incentive_barcodes
+            if in_nurture and in_incentive:
+                result[barcode] = "异常"
+            elif in_nurture:
+                result[barcode] = "培育"
+            else:
+                result[barcode] = "激励"
+        return result
 
     def get_all_products(self, version_id: int) -> list[dict[str, Any]]:
         self.get_version(version_id)
@@ -320,7 +452,16 @@ class Storage:
                 """,
                 (version_id,),
             ).fetchall()
-        return [dict(row) for row in rows]
+            tag_map = self._tag_map(connection, version_id)
+        products = []
+        for row in rows:
+            item = dict(row)
+            item["tag"] = tag_map.get(
+                str(item.get("carton_barcode") or ""), "无"
+            )
+            item["tag_anomaly"] = item["tag"] == "异常"
+            products.append(item)
+        return products
 
     def get_product(self, product_id: int) -> dict[str, Any]:
         with self._connection() as connection:
@@ -373,6 +514,75 @@ class Storage:
             "product": self.get_product(product_id),
             "version": self.get_version(version_id),
         }
+
+    def batch_review(self, record_ids: list[int], action: str) -> dict[str, Any]:
+        if action not in ("clear", "restore"):
+            raise ReviewError("不支持的操作类型")
+        ids = [int(value) for value in record_ids if value is not None]
+        if not ids:
+            return {"updated": 0, "skipped": 0}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT id, version_id, anomaly_reasons
+                FROM products WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            version_ids = {int(row["version_id"]) for row in rows}
+            eligible = [
+                int(row["id"]) for row in rows if row["anomaly_reasons"]
+            ]
+            if eligible:
+                now = _now()
+                if action == "clear":
+                    connection.executemany(
+                        """
+                        UPDATE products
+                        SET review_status = '正常', anomaly_cleared = 1,
+                            reviewed_at = ?
+                        WHERE id = ?
+                        """,
+                        [(now, record_id) for record_id in eligible],
+                    )
+                else:
+                    connection.executemany(
+                        """
+                        UPDATE products
+                        SET review_status = '待审核', anomaly_cleared = 0,
+                            reviewed_at = NULL
+                        WHERE id = ?
+                        """,
+                        [(record_id,) for record_id in eligible],
+                    )
+            for version_id in version_ids:
+                self._refresh_stats(connection, version_id)
+        return {
+            "updated": len(eligible),
+            "skipped": len(ids) - len(eligible),
+        }
+
+    def delete_records(self, record_ids: list[int]) -> dict[str, Any]:
+        ids = [int(value) for value in record_ids if value is not None]
+        if not ids:
+            return {"deleted": 0}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT DISTINCT version_id FROM products
+                WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            cursor = connection.execute(
+                f"DELETE FROM products WHERE id IN ({placeholders})",
+                ids,
+            )
+            for row in rows:
+                self._refresh_stats(connection, int(row["version_id"]))
+        return {"deleted": cursor.rowcount}
 
     def _refresh_stats(self, connection: sqlite3.Connection, version_id: int) -> None:
         connection.execute(
@@ -430,6 +640,23 @@ class Storage:
                 """,
                 (version_id,),
             ).fetchall()
+            combos = connection.execute(
+                """
+                SELECT manufacturer, price_class, COUNT(*) AS count
+                FROM products
+                WHERE version_id = ?
+                GROUP BY manufacturer, price_class
+                ORDER BY count DESC, manufacturer ASC, price_class ASC
+                """,
+                (version_id,),
+            ).fetchall()
+            tag_map = self._tag_map(connection, version_id)
+            tag_counter: Counter[str] = Counter()
+            for item in connection.execute(
+                "SELECT carton_barcode FROM products WHERE version_id = ?",
+                (version_id,),
+            ).fetchall():
+                tag_counter[tag_map.get(str(item["carton_barcode"] or ""), "无")] += 1
             pending_reasons = connection.execute(
                 """
                 SELECT anomaly_reasons FROM products
@@ -449,6 +676,11 @@ class Storage:
             **version,
             "manufacturers": [dict(row) for row in manufacturers],
             "price_classes": [dict(row) for row in price_classes],
+            "filter_options": [dict(row) for row in combos],
+            "tags": [
+                {"name": name, "count": tag_counter.get(name, 0)}
+                for name in ("培育", "激励", "异常", "无")
+            ],
             "reason_counts": [
                 {"reason": reason, "count": count}
                 for reason, count in reason_counter.most_common()

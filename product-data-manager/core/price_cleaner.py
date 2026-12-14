@@ -420,8 +420,6 @@ def _build_row(
         and suggested < wholesale
     ):
         reasons.append("建议零售价低于批发价")
-    if wholesale is not None and retail is not None and retail < wholesale:
-        reasons.append("当月零售价低于批发价")
     if (
         retail is not None
         and circulation is not None

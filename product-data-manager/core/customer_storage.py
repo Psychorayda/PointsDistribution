@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from bisect import bisect_right
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
@@ -15,6 +16,7 @@ from .storage import (
     VersionExistsError,
     _escape_like,
     _now,
+    _values,
 )
 
 _CUSTOMER_RECORD_COLUMNS = """
@@ -40,6 +42,8 @@ _SORT_COLUMNS = {
     "available_points": "available_points",
     "expiring_points": "expiring_points",
     "review_status": "review_status",
+    "point_tier": "point_tier",
+    "point_range_label": "point_range_label",
 }
 
 _STATUS_CLAUSES = {
@@ -237,10 +241,11 @@ class CustomerStorage:
         version_id: int,
         *,
         search: str = "",
-        district: str = "",
-        tier_text: str = "",
-        business_type: str = "",
-        status: str = "all",
+        district: Any = "",
+        tier_text: Any = "",
+        business_type: Any = "",
+        point_tiers: Any = "",
+        status: Any = "all",
         sort: str = "row_no",
         order: str = "asc",
         page: int = 1,
@@ -248,70 +253,185 @@ class CustomerStorage:
     ) -> dict[str, Any]:
         self.get_version(version_id)
 
-        where = ["version_id = ?"]
-        params: list[Any] = [version_id]
-
-        if search.strip():
-            keyword = f"%{_escape_like(search.strip())}%"
-            where.append(
-                """(
-                    customer_code LIKE ? ESCAPE '\\'
-                    OR customer_name LIKE ? ESCAPE '\\'
-                    OR district LIKE ? ESCAPE '\\'
-                    OR market_dept LIKE ? ESCAPE '\\'
-                    OR manager_name LIKE ? ESCAPE '\\'
-                )"""
-            )
-            params.extend([keyword] * 5)
-
-        if district.strip():
-            where.append("district = ?")
-            params.append(district.strip())
-        if tier_text.strip():
-            where.append("tier_text = ?")
-            params.append(tier_text.strip())
-        if business_type.strip():
-            where.append("business_type = ?")
-            params.append(business_type.strip())
-
-        status_clause = _STATUS_CLAUSES.get(status)
-        if status_clause:
-            where.append(status_clause)
-
-        sort_column = _SORT_COLUMNS.get(sort, "row_no")
-        direction = "DESC" if order.lower() == "desc" else "ASC"
-        if sort_column.endswith("_points") or sort_column == "tier_value":
-            order_by = f"({sort_column} IS NULL) ASC, {sort_column} {direction}"
-        else:
-            order_by = f"{sort_column} {direction}"
-
-        where_sql = " AND ".join(where)
-        page = max(1, page)
-        page_size = min(max(1, page_size), 500)
-        offset = (page - 1) * page_size
+        districts = _values(district)
+        tiers = _values(tier_text)
+        business_types = _values(business_type)
+        tier_values = _values(point_tiers)
+        statuses = _values(status)
+        keyword = search.strip().lower()
 
         with self._connection() as connection:
-            total = connection.execute(
-                f"SELECT COUNT(*) AS total FROM customer_records WHERE {where_sql}",
-                params,
-            ).fetchone()["total"]
             rows = connection.execute(
                 f"""
                 SELECT {_CUSTOMER_RECORD_COLUMNS}
                 FROM customer_records
-                WHERE {where_sql}
-                ORDER BY {order_by}, id ASC
-                LIMIT ? OFFSET ?
+                WHERE version_id = ?
+                ORDER BY row_no ASC, id ASC
                 """,
-                [*params, page_size, offset],
+                (version_id,),
             ).fetchall()
+            ranges = self._point_ranges(connection, version_id)
+        boundaries = [item["lower"] for item in ranges]
+
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            points = item.get("available_points")
+            seq = None
+            label = "—"
+            if points is not None and ranges:
+                index = bisect_right(boundaries, int(points)) - 1
+                index = min(max(index, 0), len(ranges) - 1)
+                seq = int(ranges[index]["seq"])
+                lower = ranges[index]["lower"]
+                upper = ranges[index]["upper"]
+                label = (
+                    f"{lower}以上" if upper is None else f"{lower}-{upper}"
+                )
+            item["point_tier"] = seq
+            item["point_range_label"] = label
+
+            if keyword and not any(
+                keyword in str(item.get(field) or "").lower()
+                for field in (
+                    "customer_code",
+                    "customer_name",
+                    "district",
+                    "market_dept",
+                    "manager_name",
+                )
+            ):
+                continue
+            if districts and item["district"] not in districts:
+                continue
+            if tiers and item["tier_text"] not in tiers:
+                continue
+            if business_types and item["business_type"] not in business_types:
+                continue
+            if tier_values and str(seq) not in tier_values:
+                continue
+            if statuses and "all" not in statuses:
+                matched = False
+                if "normal" in statuses and item["review_status"] == "正常":
+                    matched = True
+                if "pending" in statuses and item["review_status"] == "待审核":
+                    matched = True
+                if "cleared" in statuses and int(
+                    item["anomaly_cleared"] or 0
+                ) == 1:
+                    matched = True
+                if not matched:
+                    continue
+            items.append(item)
+
+        field = (
+            sort
+            if sort in _SORT_COLUMNS or sort == "point_range_label"
+            else "row_no"
+        )
+        descending = order.lower() == "desc"
+
+        def sort_key(item: dict[str, Any]) -> Any:
+            value = item.get(field)
+            if field == "point_range_label":
+                value = item.get("point_tier")
+            if isinstance(value, str):
+                return value.lower()
+            return value
+
+        non_null = [item for item in items if item.get(field) is not None]
+        nulls = [item for item in items if item.get(field) is None]
+        non_null.sort(key=sort_key, reverse=descending)
+        items = non_null + nulls
+
+        total = len(items)
+        page = max(1, page)
+        page_size = min(max(1, page_size), 500)
+        if total and (page - 1) * page_size >= total:
+            page = max(1, (total + page_size - 1) // page_size)
+        start = (page - 1) * page_size
 
         return {
-            "items": [dict(row) for row in rows],
-            "total": int(total),
+            "items": items[start : start + page_size],
+            "total": total,
             "page": page,
             "page_size": page_size,
         }
+
+    def _point_ranges(
+        self, connection: sqlite3.Connection, version_id: int
+    ) -> list[dict[str, Any]]:
+        tables = {
+            row["name"]
+            for row in connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table'"
+            ).fetchall()
+        }
+        if "version_cycles" not in tables or "point_range_versions" not in tables:
+            return []
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(customer_versions)"
+            ).fetchall()
+        }
+        if "cycle_id" not in columns:
+            return []
+        row = connection.execute(
+            "SELECT cycle_id FROM customer_versions WHERE id = ?",
+            (version_id,),
+        ).fetchone()
+        cycle_id = row["cycle_id"] if row is not None else None
+        point_range_id = None
+        if cycle_id is not None:
+            cycle = connection.execute(
+                """
+                SELECT id, level, parent_id, point_range_version_id
+                FROM version_cycles WHERE id = ?
+                """,
+                (int(cycle_id),),
+            ).fetchone()
+            if cycle is not None:
+                if cycle["level"] == "week" and cycle["parent_id"]:
+                    month = connection.execute(
+                        """
+                        SELECT point_range_version_id FROM version_cycles
+                        WHERE id = ?
+                        """,
+                        (int(cycle["parent_id"]),),
+                    ).fetchone()
+                    point_range_id = (
+                        month["point_range_version_id"] if month else None
+                    )
+                else:
+                    point_range_id = cycle["point_range_version_id"]
+        if point_range_id is None:
+            latest = connection.execute(
+                """
+                SELECT id FROM point_range_versions
+                ORDER BY plan_date DESC, id DESC LIMIT 1
+                """
+            ).fetchone()
+            point_range_id = latest["id"] if latest else None
+        if point_range_id is None:
+            return []
+        boundaries = [
+            int(item["value"])
+            for item in connection.execute(
+                """
+                SELECT value FROM point_range_boundaries
+                WHERE version_id = ? ORDER BY ordinal
+                """,
+                (int(point_range_id),),
+            ).fetchall()
+        ]
+        ranges = []
+        for index, lower in enumerate(boundaries):
+            upper = boundaries[index + 1] if index + 1 < len(boundaries) else None
+            ranges.append(
+                {"seq": index + 1, "lower": lower, "upper": upper}
+            )
+        return ranges
 
     def get_all_records(self, version_id: int) -> list[dict[str, Any]]:
         self.get_version(version_id)
@@ -325,7 +445,27 @@ class CustomerStorage:
                 """,
                 (version_id,),
             ).fetchall()
-        return [dict(row) for row in rows]
+            ranges = self._point_ranges(connection, version_id)
+        boundaries = [item["lower"] for item in ranges]
+        records: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            points = item.get("available_points")
+            seq = None
+            label = "—"
+            if points is not None and ranges:
+                index = bisect_right(boundaries, int(points)) - 1
+                index = min(max(index, 0), len(ranges) - 1)
+                seq = int(ranges[index]["seq"])
+                lower = ranges[index]["lower"]
+                upper = ranges[index]["upper"]
+                label = (
+                    f"{lower}以上" if upper is None else f"{lower}-{upper}"
+                )
+            item["point_tier"] = seq
+            item["point_range_label"] = label
+            records.append(item)
+        return records
 
     def get_record(self, record_id: int) -> dict[str, Any]:
         with self._connection() as connection:
@@ -381,6 +521,75 @@ class CustomerStorage:
             "record": self.get_record(record_id),
             "version": self.get_version(version_id),
         }
+
+    def batch_review(self, record_ids: list[int], action: str) -> dict[str, Any]:
+        if action not in ("clear", "restore"):
+            raise ReviewError("不支持的操作类型")
+        ids = [int(value) for value in record_ids if value is not None]
+        if not ids:
+            return {"updated": 0, "skipped": 0}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT id, version_id, anomaly_reasons
+                FROM customer_records WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            version_ids = {int(row["version_id"]) for row in rows}
+            eligible = [
+                int(row["id"]) for row in rows if row["anomaly_reasons"]
+            ]
+            if eligible:
+                now = _now()
+                if action == "clear":
+                    connection.executemany(
+                        """
+                        UPDATE customer_records
+                        SET review_status = '正常', anomaly_cleared = 1,
+                            reviewed_at = ?
+                        WHERE id = ?
+                        """,
+                        [(now, record_id) for record_id in eligible],
+                    )
+                else:
+                    connection.executemany(
+                        """
+                        UPDATE customer_records
+                        SET review_status = '待审核', anomaly_cleared = 0,
+                            reviewed_at = NULL
+                        WHERE id = ?
+                        """,
+                        [(record_id,) for record_id in eligible],
+                    )
+            for version_id in version_ids:
+                self._refresh_stats(connection, version_id)
+        return {
+            "updated": len(eligible),
+            "skipped": len(ids) - len(eligible),
+        }
+
+    def delete_records(self, record_ids: list[int]) -> dict[str, Any]:
+        ids = [int(value) for value in record_ids if value is not None]
+        if not ids:
+            return {"deleted": 0}
+        placeholders = ",".join("?" for _ in ids)
+        with self._connection() as connection:
+            rows = connection.execute(
+                f"""
+                SELECT DISTINCT version_id FROM customer_records
+                WHERE id IN ({placeholders})
+                """,
+                ids,
+            ).fetchall()
+            cursor = connection.execute(
+                f"DELETE FROM customer_records WHERE id IN ({placeholders})",
+                ids,
+            )
+            for row in rows:
+                self._refresh_stats(connection, int(row["version_id"]))
+        return {"deleted": cursor.rowcount}
 
     def _refresh_stats(self, connection: sqlite3.Connection, version_id: int) -> None:
         connection.execute(
@@ -464,6 +673,32 @@ class CustomerStorage:
                 """,
                 (version_id,),
             ).fetchall()
+            combos = connection.execute(
+                """
+                SELECT district, business_type, tier_text, COUNT(*) AS count
+                FROM customer_records
+                WHERE version_id = ?
+                GROUP BY district, business_type, tier_text
+                ORDER BY count DESC, district ASC
+                """,
+                (version_id,),
+            ).fetchall()
+            ranges = self._point_ranges(connection, version_id)
+            points_rows = connection.execute(
+                "SELECT available_points FROM customer_records WHERE version_id = ?",
+                (version_id,),
+            ).fetchall()
+
+        tier_counter: Counter[int] = Counter()
+        if ranges:
+            boundaries = [item["lower"] for item in ranges]
+            for row in points_rows:
+                value = row["available_points"]
+                if value is None:
+                    continue
+                index = bisect_right(boundaries, int(value)) - 1
+                index = min(max(index, 0), len(ranges) - 1)
+                tier_counter[int(ranges[index]["seq"])] += 1
 
         reason_counter: Counter[str] = Counter()
         for row in pending_reasons:
@@ -472,12 +707,31 @@ class CustomerStorage:
                 if reason:
                     reason_counter[reason] += 1
 
+        point_ranges = []
+        for item in ranges:
+            upper = item["upper"]
+            point_ranges.append(
+                {
+                    "seq": item["seq"],
+                    "lower": item["lower"],
+                    "upper": upper,
+                    "label": (
+                        f"{item['lower']}以上"
+                        if upper is None
+                        else f"{item['lower']}-{upper}"
+                    ),
+                    "count": tier_counter.get(int(item["seq"]), 0),
+                }
+            )
+
         return {
             **version,
             "manager_count": int(manager_count),
             "districts": [dict(row) for row in districts],
             "tiers": [dict(row) for row in tiers],
             "business_types": [dict(row) for row in business_types],
+            "filter_options": [dict(row) for row in combos],
+            "point_ranges": point_ranges,
             "reason_counts": [
                 {"reason": reason, "count": count}
                 for reason, count in reason_counter.most_common()

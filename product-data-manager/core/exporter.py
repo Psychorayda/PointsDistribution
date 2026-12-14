@@ -26,6 +26,7 @@ COLUMN_WIDTHS = {
     "统一批发价": 12,
     "建议零售价": 12,
     "卷烟价类": 11,
+    "标签": 9,
     "原行号": 9,
     "异常原因": 42,
     "审核状态": 22,
@@ -51,12 +52,18 @@ def build_export(
 
     _write_sheet(
         result_sheet,
-        list(VALUABLE_FIELDS),
+        [*VALUABLE_FIELDS, "标签"],
         [_export_values(row) for row in normal_rows],
     )
 
     anomaly_sheet = workbook.create_sheet("异常明细")
-    anomaly_headers = ["原行号", *VALUABLE_FIELDS, "异常原因", "审核状态"]
+    anomaly_headers = [
+        "原行号",
+        *VALUABLE_FIELDS,
+        "标签",
+        "异常原因",
+        "审核状态",
+    ]
     anomaly_values = []
     for row in anomaly_rows:
         if row.get("review_status") == "待审核":
@@ -90,6 +97,7 @@ def _export_values(row: dict[str, Any]) -> list[Any]:
         row.get("wholesale_price"),
         row.get("retail_price"),
         row.get("price_class", ""),
+        row.get("tag", "无"),
     ]
 
 

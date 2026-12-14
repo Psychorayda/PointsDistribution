@@ -107,6 +107,8 @@ CREATE TABLE IF NOT EXISTS product_point_entries (
     previous_points INTEGER NOT NULL DEFAULT 0,
     estimated_points INTEGER NOT NULL DEFAULT 0,
     current_points INTEGER NOT NULL DEFAULT 0,
+    priority INTEGER,
+    sort_order INTEGER,
     FOREIGN KEY (small_version_id)
         REFERENCES product_point_small_versions(id) ON DELETE CASCADE,
     FOREIGN KEY (item_id) REFERENCES product_point_items(id)
@@ -164,6 +166,22 @@ class ProductPointStorage:
     def _init_schema(self) -> None:
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
+            self._ensure_entry_columns(connection, "product_point_entries")
+
+    def _ensure_entry_columns(
+        self, connection: sqlite3.Connection, table: str
+    ) -> None:
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                f"PRAGMA table_info({table})"
+            ).fetchall()
+        }
+        for name in ("priority", "sort_order"):
+            if name not in columns:
+                connection.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {name} INTEGER"
+                )
 
     # ---------- generation ----------
 
@@ -497,6 +515,7 @@ class ProductPointStorage:
                     e.id AS entry_id, e.item_id, e.small_version_id,
                     e.is_enabled, e.is_manual, e.previous_points,
                     e.estimated_points, e.current_points,
+                    e.priority, e.sort_order,
                     i.seq, i.price_record_id, i.row_no, i.barcode, i.name,
                     i.manufacturer, i.price_class, i.price_subclass,
                     i.wholesale_price, i.market_circulation_price, i.spread,
@@ -585,6 +604,10 @@ class ProductPointStorage:
                     "previous_points": previous_points,
                     "estimated_points": estimated,
                     "current_points": current,
+                    "priority": previous.get("priority") if previous else None,
+                    "sort_order": (
+                        previous.get("sort_order") if previous else None
+                    ),
                     "price_missing": bool(item["price_missing"]),
                 }
             )
@@ -742,6 +765,19 @@ class ProductPointStorage:
             )
         return detail
 
+    def _parse_priority(self, value: Any) -> int | None:
+        if value is None or value == "":
+            return None
+        if isinstance(value, bool):
+            raise ProductPointError("优先级必须为非负整数")
+        try:
+            number = int(value)
+        except (TypeError, ValueError) as exc:
+            raise ProductPointError("优先级必须为非负整数") from exc
+        if number < 0:
+            raise ProductPointError("优先级不能为负数")
+        return number
+
     def _entry_values(
         self,
         item: sqlite3.Row,
@@ -749,7 +785,9 @@ class ProductPointStorage:
         default_manual: bool,
         default_enabled: bool,
         previous_points: int,
-    ) -> tuple[int, int, int, int]:
+        default_priority: int | None = None,
+        default_sort_order: int | None = None,
+    ) -> tuple[int, int, int, int, int | None, int | None]:
         is_manual = (
             bool(submission.get("is_manual"))
             if submission is not None
@@ -773,11 +811,19 @@ class ProductPointStorage:
             current = estimated
         if current < 0:
             raise ProductPointError("本期积分不能为负数")
+        if submission is not None:
+            priority = self._parse_priority(submission.get("priority"))
+            sort_order = self._parse_priority(submission.get("sort_order"))
+        else:
+            priority = default_priority
+            sort_order = default_sort_order
         return (
             1 if is_enabled else 0,
             1 if is_manual else 0,
             estimated,
             current,
+            priority,
+            sort_order,
         )
 
     def _update_entries(
@@ -806,21 +852,33 @@ class ProductPointStorage:
                 manual = int(old["is_manual"])
                 estimated = int(old["estimated_points"])
                 current = int(old["current_points"])
+                priority = old["priority"]
+                sort_order = old["sort_order"]
             else:
-                enabled, manual, estimated, current = self._entry_values(
+                (
+                    enabled,
+                    manual,
+                    estimated,
+                    current,
+                    priority,
+                    sort_order,
+                ) = self._entry_values(
                     item,
                     submission,
                     bool(old["is_manual"]) if old else False,
                     bool(old["is_enabled"]) if old else False,
                     int(old["previous_points"]) if old else 0,
+                    old["priority"] if old else None,
+                    old["sort_order"] if old else None,
                 )
             if old is None:
                 connection.execute(
                     """
                     INSERT INTO product_point_entries (
                         small_version_id, item_id, is_enabled, is_manual,
-                        previous_points, estimated_points, current_points
-                    ) VALUES (?, ?, ?, ?, 0, ?, ?)
+                        previous_points, estimated_points, current_points,
+                        priority, sort_order
+                    ) VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?)
                     """,
                     (
                         small_version_id,
@@ -829,6 +887,8 @@ class ProductPointStorage:
                         manual,
                         estimated,
                         current,
+                        priority,
+                        sort_order,
                     ),
                 )
             else:
@@ -836,7 +896,8 @@ class ProductPointStorage:
                     """
                     UPDATE product_point_entries
                     SET is_enabled = ?, is_manual = ?,
-                        estimated_points = ?, current_points = ?
+                        estimated_points = ?, current_points = ?,
+                        priority = ?, sort_order = ?
                     WHERE id = ?
                     """,
                     (
@@ -844,6 +905,8 @@ class ProductPointStorage:
                         manual,
                         estimated,
                         current,
+                        priority,
+                        sort_order,
                         int(old["id"]),
                     ),
                 )
@@ -879,12 +942,21 @@ class ProductPointStorage:
             previous_points = (
                 int(previous["current_points"]) if previous else 0
             )
-            enabled, manual, estimated, current = self._entry_values(
+            (
+                enabled,
+                manual,
+                estimated,
+                current,
+                priority,
+                sort_order,
+            ) = self._entry_values(
                 item,
                 payload.get(item_id),
                 bool(previous["is_manual"]) if previous else False,
                 bool(previous["is_enabled"]) if previous else False,
                 previous_points,
+                previous.get("priority") if previous else None,
+                previous.get("sort_order") if previous else None,
             )
             values.append(
                 (
@@ -895,14 +967,17 @@ class ProductPointStorage:
                     previous_points,
                     estimated,
                     current,
+                    priority,
+                    sort_order,
                 )
             )
         connection.executemany(
             """
             INSERT INTO product_point_entries (
                 small_version_id, item_id, is_enabled, is_manual,
-                previous_points, estimated_points, current_points
-            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                previous_points, estimated_points, current_points,
+                priority, sort_order
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             values,
         )

@@ -113,8 +113,11 @@ CREATE TABLE IF NOT EXISTS version_cycles (
     period_end TEXT NOT NULL,
     parent_id INTEGER,
     point_range_version_id INTEGER,
+    description TEXT NOT NULL DEFAULT '',
+    remark TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'open',
     created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (parent_id) REFERENCES version_cycles(id) ON DELETE RESTRICT
 );
 
@@ -182,6 +185,17 @@ def _month_label(value: date) -> str:
     return f"{value.year}年{value.month}月"
 
 
+def _range_label(start: date, end: date) -> str:
+    if start == _month_bounds(start)[0] and end == _month_bounds(start)[1]:
+        return _month_label(start)
+    if start.year == end.year:
+        return f"{start.month}月{start.day}日 ~ {end.month}月{end.day}日"
+    return (
+        f"{start.year}年{start.month}月{start.day}日 ~ "
+        f"{end.year}年{end.month}月{end.day}日"
+    )
+
+
 def _week_bounds(value: date) -> tuple[date, date]:
     start = value - timedelta(days=value.weekday())
     return start, start + timedelta(days=6)
@@ -228,8 +242,46 @@ class VersionCenterStorage:
     def _init_schema(self) -> None:
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
+            self._ensure_cycle_columns(connection)
             for meta in DATASETS.values():
                 self._ensure_cycle_column(connection, meta["table"])
+        self._migrate_month_period_keys()
+
+    def _ensure_cycle_columns(self, connection: sqlite3.Connection) -> None:
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                "PRAGMA table_info(version_cycles)"
+            ).fetchall()
+        }
+        for name, ddl in (
+            ("description", "TEXT NOT NULL DEFAULT ''"),
+            ("remark", "TEXT NOT NULL DEFAULT ''"),
+            ("updated_at", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if name not in columns:
+                connection.execute(
+                    f"ALTER TABLE version_cycles ADD COLUMN {name} {ddl}"
+                )
+
+    def _migrate_month_period_keys(self) -> None:
+        """旧版月度周期用 YYYY-MM 作为 period_key，改为开始日期以支持自定义区间。"""
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, period_start FROM version_cycles
+                WHERE level = 'month'
+                  AND period_key NOT LIKE '____-__-__'
+                """
+            ).fetchall()
+            for row in rows:
+                start = _parse_date(row["period_start"])
+                if start is None:
+                    continue
+                connection.execute(
+                    "UPDATE version_cycles SET period_key = ? WHERE id = ?",
+                    (start.isoformat(), int(row["id"])),
+                )
 
     def _ensure_cycle_column(
         self, connection: sqlite3.Connection, table: str
@@ -288,6 +340,92 @@ class VersionCenterStorage:
             raise NotFoundError(f"版本周期 {cycle_id} 不存在")
         return dict(row)
 
+    def calendar(self, start: str | None, end: str | None) -> dict[str, Any]:
+        range_start = _parse_date(start) if start else None
+        range_end = _parse_date(end) if end else None
+        if range_start is None or range_end is None:
+            raise VersionCenterError("日历查询需要有效的起止日期")
+        if range_end < range_start:
+            raise VersionCenterError("日历结束日期不能早于开始日期")
+
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT * FROM version_cycles
+                WHERE NOT (period_end < ? OR period_start > ?)
+                ORDER BY level ASC, period_start ASC, id ASC
+                """,
+                (range_start.isoformat(), range_end.isoformat()),
+            ).fetchall()
+            cycles = [dict(row) for row in rows]
+            stats: dict[int, dict[str, Any]] = {
+                int(cycle["id"]): {
+                    "version_count": 0,
+                    "pending_rows": 0,
+                    "datasets": [],
+                }
+                for cycle in cycles
+            }
+            if cycles:
+                for dataset, meta in DATASETS.items():
+                    if not self._table_exists(connection, meta["table"]):
+                        continue
+                    columns = {
+                        row["name"]
+                        for row in connection.execute(
+                            f"PRAGMA table_info({meta['table']})"
+                        ).fetchall()
+                    }
+                    pending_expr = (
+                        "COALESCE(SUM(pending_rows), 0)"
+                        if "pending_rows" in columns
+                        else "0"
+                    )
+                    count_rows = connection.execute(
+                        f"""
+                        SELECT cycle_id, COUNT(*) AS total,
+                               {pending_expr} AS pending
+                        FROM {meta['table']}
+                        WHERE cycle_id IN (
+                            SELECT id FROM version_cycles
+                            WHERE NOT (period_end < ? OR period_start > ?)
+                        )
+                        GROUP BY cycle_id
+                        """,
+                        (range_start.isoformat(), range_end.isoformat()),
+                    ).fetchall()
+                    for row in count_rows:
+                        cycle_id = int(row["cycle_id"]) if row["cycle_id"] else None
+                        if cycle_id is None or cycle_id not in stats:
+                            continue
+                        total = int(row["total"] or 0)
+                        pending = int(row["pending"] or 0)
+                        stats[cycle_id]["version_count"] += total
+                        stats[cycle_id]["pending_rows"] += pending
+                        stats[cycle_id]["datasets"].append(
+                            {
+                                "dataset": dataset,
+                                "label": meta["label"],
+                                "count": total,
+                                "pending": pending,
+                            }
+                        )
+
+        for cycle in cycles:
+            cycle_stats = stats[int(cycle["id"])]
+            if cycle_stats["pending_rows"] > 0:
+                cycle_stats["status"] = "anomaly"
+            elif cycle_stats["version_count"] > 0:
+                cycle_stats["status"] = "ready"
+            else:
+                cycle_stats["status"] = "empty"
+            cycle.update(cycle_stats)
+        return {
+            "start": range_start.isoformat(),
+            "end": range_end.isoformat(),
+            "cycles": cycles,
+        }
+
     def create_cycle(
         self,
         level: str,
@@ -296,6 +434,8 @@ class VersionCenterStorage:
         period_end: str | None = None,
         label: str | None = None,
         parent_id: int | None = None,
+        description: str | None = None,
+        remark: str | None = None,
     ) -> dict[str, Any]:
         if level not in ("month", "week"):
             raise VersionCenterError("周期类型必须为 month 或 week")
@@ -304,9 +444,16 @@ class VersionCenterStorage:
             start = _parse_date(period_start) if period_start else date.today()
             if start is None:
                 raise VersionCenterError("周期开始日期格式必须为 YYYY-MM-DD")
-            start, end = _month_bounds(start)
-            period_key = _month_key(start)
-            label = label or _month_label(start)
+            if period_end:
+                end = _parse_date(period_end)
+                if end is None:
+                    raise VersionCenterError("周期结束日期格式必须为 YYYY-MM-DD")
+            else:
+                end = _month_bounds(start)[1]
+            if end < start:
+                raise VersionCenterError("周期结束日期不能早于开始日期")
+            period_key = start.isoformat()
+            label = (label or "").strip() or _range_label(start, end)
             parent_id = None
             with self._connection() as connection:
                 existing = connection.execute(
@@ -318,6 +465,18 @@ class VersionCenterStorage:
                 ).fetchone()
                 if existing is not None:
                     return dict(existing)
+                overlap = connection.execute(
+                    """
+                    SELECT * FROM version_cycles
+                    WHERE level = 'month'
+                      AND NOT (period_end < ? OR period_start > ?)
+                    """,
+                    (start.isoformat(), end.isoformat()),
+                ).fetchone()
+                if overlap is not None:
+                    raise VersionCenterError(
+                        f"月度大版本与「{overlap['label']}」时间重叠，请调整起止日期"
+                    )
                 point_range_id = self._latest_point_range_id(
                     connection, end
                 )
@@ -326,8 +485,8 @@ class VersionCenterStorage:
                     INSERT INTO version_cycles (
                         level, period_key, label, period_start,
                         period_end, parent_id, point_range_version_id,
-                        status, created_at
-                    ) VALUES ('month', ?, ?, ?, ?, NULL, ?, 'open', ?)
+                        description, remark, status, created_at, updated_at
+                    ) VALUES ('month', ?, ?, ?, ?, NULL, ?, ?, ?, 'open', ?, ?)
                     """,
                     (
                         period_key,
@@ -335,6 +494,9 @@ class VersionCenterStorage:
                         start.isoformat(),
                         end.isoformat(),
                         point_range_id,
+                        (description or "").strip(),
+                        (remark or "").strip(),
+                        _now(),
                         _now(),
                     ),
                 )
@@ -355,8 +517,12 @@ class VersionCenterStorage:
             )
             if end is None or end < start:
                 raise VersionCenterError("周期结束日期不能早于开始日期")
+            if start < _parse_date(parent["period_start"]) or end > _parse_date(
+                parent["period_end"]
+            ):
+                raise VersionCenterError("周期必须位于所属月度大版本范围内")
             period_key = start.isoformat()
-            label = label or _week_label(start, end)
+            label = (label or "").strip() or _week_label(start, end)
             with self._connection() as connection:
                 existing = connection.execute(
                     """
@@ -384,8 +550,8 @@ class VersionCenterStorage:
                     INSERT INTO version_cycles (
                         level, period_key, label, period_start,
                         period_end, parent_id, point_range_version_id,
-                        status, created_at
-                    ) VALUES ('week', ?, ?, ?, ?, ?, NULL, 'open', ?)
+                        description, remark, status, created_at, updated_at
+                    ) VALUES ('week', ?, ?, ?, ?, ?, NULL, ?, ?, 'open', ?, ?)
                     """,
                     (
                         period_key,
@@ -393,11 +559,132 @@ class VersionCenterStorage:
                         start.isoformat(),
                         end.isoformat(),
                         parent_id,
+                        (description or "").strip(),
+                        (remark or "").strip(),
+                        _now(),
                         _now(),
                     ),
                 )
                 cycle_id = int(cursor.lastrowid)
 
+        return self.get_cycle(cycle_id)
+
+    def update_cycle(
+        self,
+        cycle_id: int,
+        *,
+        label: str | None = None,
+        description: str | None = None,
+        remark: str | None = None,
+        period_start: str | None = None,
+        period_end: str | None = None,
+        point_range_version_id: int | None = None,
+        update_point_range: bool = False,
+    ) -> dict[str, Any]:
+        cycle = self.get_cycle(cycle_id)
+        level = cycle["level"]
+        start = (
+            _parse_date(period_start)
+            if period_start
+            else _parse_date(cycle["period_start"])
+        )
+        end = (
+            _parse_date(period_end)
+            if period_end
+            else _parse_date(cycle["period_end"])
+        )
+        if start is None or end is None:
+            raise VersionCenterError("周期起止日期格式必须为 YYYY-MM-DD")
+        if end < start:
+            raise VersionCenterError("周期结束日期不能早于开始日期")
+
+        if level == "week":
+            parent = self.get_cycle(int(cycle["parent_id"]))
+            if start < _parse_date(parent["period_start"]) or end > _parse_date(
+                parent["period_end"]
+            ):
+                raise VersionCenterError("周期必须位于所属月度大版本范围内")
+
+        with self._connection() as connection:
+            overlap = connection.execute(
+                """
+                SELECT * FROM version_cycles
+                WHERE level = ? AND id <> ?
+                  AND NOT (period_end < ? OR period_start > ?)
+                  AND (? IS NULL OR parent_id = ?)
+                """,
+                (
+                    level,
+                    cycle_id,
+                    start.isoformat(),
+                    end.isoformat(),
+                    cycle["parent_id"],
+                    cycle["parent_id"],
+                ),
+            ).fetchone()
+            if overlap is not None:
+                raise VersionCenterError(
+                    f"周期与「{overlap['label']}」时间重叠，请调整起止日期"
+                )
+            if level == "month":
+                children = connection.execute(
+                    """
+                    SELECT label, period_start, period_end
+                    FROM version_cycles WHERE parent_id = ?
+                    """,
+                    (cycle_id,),
+                ).fetchall()
+                for child in children:
+                    if (
+                        child["period_start"] < start.isoformat()
+                        or child["period_end"] > end.isoformat()
+                    ):
+                        raise VersionCenterError(
+                            f"周度小版本「{child['label']}」超出新的月度范围，"
+                            "请先调整该周度周期"
+                        )
+
+            new_label = (label if label is not None else cycle["label"]).strip()
+            if not new_label:
+                new_label = (
+                    _range_label(start, end)
+                    if level == "month"
+                    else _week_label(start, end)
+                )
+            new_description = (
+                description
+                if description is not None
+                else cycle.get("description", "")
+            )
+            new_remark = (
+                remark if remark is not None else cycle.get("remark", "")
+            )
+            sets = [
+                "label = ?",
+                "period_start = ?",
+                "period_end = ?",
+                "period_key = ?",
+                "description = ?",
+                "remark = ?",
+                "updated_at = ?",
+            ]
+            values: list[Any] = [
+                new_label,
+                start.isoformat(),
+                end.isoformat(),
+                start.isoformat(),
+                (new_description or "").strip(),
+                (new_remark or "").strip(),
+                _now(),
+            ]
+            if level == "month" and update_point_range:
+                sets.append("point_range_version_id = ?")
+                values.append(point_range_version_id)
+            values.append(cycle_id)
+            connection.execute(
+                f"UPDATE version_cycles SET {', '.join(sets)} WHERE id = ?",
+                values,
+            )
         return self.get_cycle(cycle_id)
 
     def update_cycle_point_range(
@@ -611,24 +898,65 @@ class VersionCenterStorage:
         version_date = self._version_date(dataset, row) or date.today()
 
         if meta["level"] == "month":
-            cycle = self.create_cycle(
-                "month", period_start=version_date.isoformat()
-            )
+            cycle = self._month_cycle_for_date(version_date)
         else:
-            month_date = version_date.replace(day=1)
-            month = self.create_cycle(
-                "month", period_start=month_date.isoformat()
-            )
-            start, end = _week_bounds(version_date)
-            cycle = self.create_cycle(
-                "week",
-                period_start=start.isoformat(),
-                period_end=end.isoformat(),
-                label=_week_label(start, end),
-                parent_id=int(month["id"]),
+            month = self._month_cycle_for_date(version_date)
+            cycle = self._week_cycle_for_date(
+                int(month["id"]), version_date
             )
         self.attach_version(dataset, version_id, int(cycle["id"]))
         return cycle
+
+    def _month_cycle_for_date(self, value: date) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM version_cycles
+                WHERE level = 'month'
+                  AND period_start <= ? AND period_end >= ?
+                ORDER BY period_start ASC, id ASC
+                LIMIT 1
+                """,
+                (value.isoformat(), value.isoformat()),
+            ).fetchone()
+        if row is not None:
+            return dict(row)
+        start, end = _month_bounds(value)
+        return self.create_cycle(
+            "month", period_start=start.isoformat(), period_end=end.isoformat()
+        )
+
+    def _week_cycle_for_date(
+        self, parent_id: int, value: date
+    ) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT * FROM version_cycles
+                WHERE level = 'week' AND parent_id = ?
+                  AND period_start <= ? AND period_end >= ?
+                ORDER BY period_start ASC, id ASC
+                LIMIT 1
+                """,
+                (parent_id, value.isoformat(), value.isoformat()),
+            ).fetchone()
+        if row is not None:
+            return dict(row)
+        start, end = _week_bounds(value)
+        parent = self.get_cycle(parent_id)
+        parent_start = _parse_date(parent["period_start"])
+        parent_end = _parse_date(parent["period_end"])
+        if start < parent_start:
+            start = parent_start
+        if end > parent_end:
+            end = parent_end
+        return self.create_cycle(
+            "week",
+            period_start=start.isoformat(),
+            period_end=end.isoformat(),
+            label=_week_label(start, end),
+            parent_id=parent_id,
+        )
 
     # ---------- dependencies ----------
 

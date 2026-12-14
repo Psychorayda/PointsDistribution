@@ -190,8 +190,9 @@ class CleanPriceTests(unittest.TestCase):
         result = clean_price_file(path, path.name, "2026-11")
 
         self.assertEqual(result.total_rows, 3)
-        self.assertEqual(result.pending_rows, 3)
-        self.assertIn("当月零售价低于批发价", result.rows[0].anomaly_reasons)
+        self.assertEqual(result.pending_rows, 2)
+        self.assertNotIn("当月零售价低于批发价", result.rows[0].anomaly_reasons)
+        self.assertEqual(result.rows[0].review_status, "正常")
         self.assertIn("高端烟标记与价类不一致", result.rows[1].anomaly_reasons)
         self.assertIn("条码在文件内重复", result.rows[1].anomaly_reasons)
         self.assertIn("条码在文件内重复", result.rows[2].anomaly_reasons)

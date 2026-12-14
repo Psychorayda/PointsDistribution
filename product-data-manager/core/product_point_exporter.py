@@ -15,6 +15,7 @@ BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 
 HEADERS = [
     "序号",
+    "优先级",
     "商品名称",
     "生产厂商",
     "价类",
@@ -31,6 +32,7 @@ HEADERS = [
 
 COLUMN_WIDTHS = {
     "序号": 7,
+    "优先级": 9,
     "商品名称": 34,
     "生产厂商": 14,
     "价类": 10,
@@ -47,6 +49,7 @@ COLUMN_WIDTHS = {
 
 PRICE_HEADERS = {"批发价"}
 POINT_HEADERS = {
+    "优先级",
     "亏损积分",
     "基础积分",
     "测算积分",
@@ -114,6 +117,7 @@ def build_product_point_export(
 def _row_values(entry: dict[str, Any]) -> list[Any]:
     return [
         entry.get("seq"),
+        entry.get("priority"),
         entry.get("name", ""),
         entry.get("manufacturer", ""),
         entry.get("price_class", ""),
