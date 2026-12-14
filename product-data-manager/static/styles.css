@@ -3893,7 +3893,15 @@ body.is-row-dragging * {
 
 .estimate-preset-selected { flex:1; color:var(--muted); font-size:11px; text-align:right; }
 .estimate-preset-selected strong { color:var(--ink); font-size:11.5px; }
-.estimate-preset-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:10px; padding:12px; }
+.estimate-preset-options {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px;
+  align-items: stretch;
+}
+.estimate-preset-option { min-width: 0; }
+.estimate-preset-option p { white-space: normal; word-break: break-word; }
 .estimate-preset-option { position:relative; display:flex; flex-direction:column; gap:6px; padding:10px 12px 11px; border:1px solid var(--line); border-radius:10px; background:#fff; cursor:pointer; transition:border-color .15s, box-shadow .15s, background .15s; }
 .estimate-preset-option:hover { border-color:#b2ccff; box-shadow:0 2px 8px rgba(37,99,235,.08); }
 .estimate-preset-option.is-selected { border-color:var(--blue); background:#f5f9ff; box-shadow:0 0 0 2px rgba(37,99,235,.1); }
@@ -3975,3 +3983,37 @@ body.is-row-dragging * {
   .estimate-summary { grid-template-columns:repeat(3,minmax(0,1fr)); }
   .estimate-product-row { grid-template-columns:22px 40px minmax(180px,1fr) 110px 180px 170px 86px 96px; gap:8px; }
 }
+
+
+/* 清空指定商品列弹窗 */
+.estimate-columns-modal { width: min(440px, 100%); }
+.estimate-column-check-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  color: #475467;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.estimate-column-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 300px;
+  margin-top: 8px;
+  overflow: auto;
+}
+.estimate-column-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+.estimate-column-option:hover { border-color: #b2ccff; background: #f8fbff; }
+.estimate-column-option input { accent-color: var(--blue); }

@@ -62,7 +62,7 @@ from core.point_estimate_engine import (
     simulate_customer_steps,
 )
 from core.point_estimate_exporter import build_point_estimate_export
-from core.point_estimate_presets import distribute_column, generate_preset
+from core.point_estimate_presets import generate_preset
 from core.point_estimate_storage import (
     PointEstimateConflictError,
     PointEstimateError,
@@ -317,10 +317,6 @@ class EstimateRunPayload(BaseModel):
     products: list[EstimateProductPayload] | None = None
     caps: list[EstimateCapPayload] | None = None
     guard: EstimateGuardPayload | None = None
-
-
-class EstimateColumnPayload(EstimateRunPayload):
-    direction: str = "asc"
 
 
 class EstimateCustomerQuery(BaseModel):
@@ -2048,24 +2044,6 @@ def run_point_estimate_preset(scenario_id: int, preset_key: str, payload: Estima
         config = payload.model_dump(exclude_unset=True) if payload else None
         detail, customers = _estimate_inputs(scenario_id, config)
         return generate_preset(detail, customers, preset_key)
-    except (NotFoundError, PointEstimateError, EstimateError) as exc:
-        raise _estimate_error(exc) from exc
-
-
-@app.post("/api/point-estimate/scenarios/{scenario_id}/columns/{product_id}/distribute")
-def distribute_estimate_column(scenario_id: int, product_id: int, payload: EstimateColumnPayload | None = None) -> dict:
-    try:
-        config = payload.model_dump(exclude_unset=True) if payload else {}
-        direction = str(config.pop("direction", "asc"))
-        detail, customers = _estimate_inputs(scenario_id, config)
-        caps = distribute_column(detail, customers, product_id, direction)
-        detail = apply_estimate_overrides(detail, {"caps": [{"product_id": product_id, "tier_seq": i + 1, "cap": c} for i, c in enumerate(caps)]})
-        return {
-            "product_id": product_id,
-            "direction": direction,
-            "caps": caps,
-            "result": {"scenario_id": scenario_id, "revision": detail.get("revision"), **calculate_scenario(detail, customers)},
-        }
     except (NotFoundError, PointEstimateError, EstimateError) as exc:
         raise _estimate_error(exc) from exc
 

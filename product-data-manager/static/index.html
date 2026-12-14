@@ -491,7 +491,7 @@
           <section class="estimate-panel estimate-preset-panel">
             <div class="estimate-panel-head">
               <h3>一键预设方案</h3>
-              <div class="estimate-preset-selected">当前选择：<strong id="estimatePresetSelectedName">库存均衡方案</strong></div>
+              <div class="estimate-preset-selected">当前选择：<strong id="estimatePresetSelectedName">自定义方案</strong></div>
               <button id="estimatePresetPreview" class="btn btn-primary btn-small" type="button">生成预览</button>
             </div>
             <div id="estimatePresetOptions" class="estimate-preset-options"></div>
@@ -503,6 +503,7 @@
               <div class="estimate-matrix-actions">
                 <span id="estimateCalcState" class="estimate-calc-state"></span>
                 <button id="estimateUndo" class="btn btn-ghost btn-small" type="button">撤销</button>
+                <button id="estimateClearColumns" class="btn btn-ghost btn-small" type="button">清空指定商品列</button>
                 <button id="estimateClearCaps" class="btn btn-ghost btn-small" type="button">清空全部</button>
               </div>
             </div>
@@ -518,7 +519,6 @@
             </div>
             <div id="estimateTabContent" class="estimate-tab-content"></div>
           </section>
-          <div id="estimateGlossary" class="estimate-glossary"></div>
         </div>
       </section>
 
@@ -852,6 +852,22 @@
       <div class="modal-actions">
         <button id="wizardCancel" class="btn btn-ghost" type="button">取消</button>
         <button id="wizardConfirm" class="btn btn-primary" type="button" disabled>上传</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="estimateColumnsOverlay" class="modal-overlay hidden">
+    <div class="modal estimate-columns-modal" role="dialog" aria-modal="true" aria-labelledby="estimateColumnsTitle">
+      <h2 id="estimateColumnsTitle">清空指定商品列上限</h2>
+      <p>勾选需要清空上限的商品列（可多选），确认后将把这些商品在所有积分段的上限设为 0。</p>
+      <label class="estimate-column-check-all" for="estimateColumnsAll">
+        <input id="estimateColumnsAll" type="checkbox">
+        <span>全选 / 取消全选</span>
+      </label>
+      <div id="estimateColumnsList" class="estimate-column-list"></div>
+      <div class="modal-actions">
+        <button id="estimateColumnsCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="estimateColumnsConfirm" class="btn btn-primary" type="button">确认清空</button>
       </div>
     </div>
   </div>
