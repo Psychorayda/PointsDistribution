@@ -2135,8 +2135,11 @@
       els.uploadTitle.textContent = "上传数据";
       els.uploadHint.textContent = "在下方流水线卡片中选择要上传的数据";
     } else {
-      els.uploadTitle.textContent = config().uploadTitle;
-      els.uploadHint.textContent = config().uploadHint;
+      const moduleConfig = MODULE_CONFIGS[state.module];
+      els.uploadTitle.textContent =
+        moduleConfig?.uploadTitle || "上传数据";
+      els.uploadHint.textContent =
+        moduleConfig?.uploadHint || "在版本中心或对应模块上传数据";
     }
   }
 
