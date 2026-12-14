@@ -9,6 +9,7 @@ import time
 import webbrowser
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote
 
 import uvicorn
@@ -25,6 +26,7 @@ from core.customer_cleaner import clean_customer_file
 from core.customer_exporter import build_customer_export
 from core.customer_storage import CustomerStorage
 from core.exporter import build_export
+from core.filtering import apply_filters, build_filter_options
 from core.incentive_point_exporter import build_incentive_point_export
 from core.incentive_point_storage import (
     IncentivePointConflictError,
@@ -106,6 +108,7 @@ class ProductQuery(BaseModel):
     price_class: list[str] | str = ""
     tags: list[str] | str = ""
     status: list[str] | str = "all"
+    filters: dict[str, Any] | None = None
     sort: str = "row_no"
     order: str = "asc"
     page: int = 1
@@ -119,6 +122,7 @@ class CustomerQuery(BaseModel):
     business_type: list[str] | str = ""
     point_tiers: list[str] | str = ""
     status: list[str] | str = "all"
+    filters: dict[str, Any] | None = None
     sort: str = "row_no"
     order: str = "asc"
     page: int = 1
@@ -132,6 +136,7 @@ class ArchiveQuery(BaseModel):
     terminal_category: list[str] | str = ""
     business_district: list[str] | str = ""
     status: list[str] | str = "all"
+    filters: dict[str, Any] | None = None
     sort: str = "row_no"
     order: str = "asc"
     page: int = 1
@@ -141,6 +146,7 @@ class ArchiveQuery(BaseModel):
 class InventoryQuery(BaseModel):
     search: str = ""
     status: list[str] | str = "all"
+    filters: dict[str, Any] | None = None
     sort: str = "row_no"
     order: str = "asc"
     page: int = 1
@@ -153,10 +159,18 @@ class PriceQuery(BaseModel):
     price_class: list[str] | str = ""
     relation: list[str] | str = ""
     status: list[str] | str = "all"
+    filters: dict[str, Any] | None = None
     sort: str = "row_no"
     order: str = "asc"
     page: int = 1
     page_size: int = 50
+
+
+class FilterOptionsPayload(BaseModel):
+    field: str
+    search: str = ""
+    filters: dict[str, Any] | None = None
+    limit: int = 200
 
 
 class PointRangePayload(BaseModel):
@@ -232,6 +246,36 @@ def index() -> FileResponse:
 @app.get("/api/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+_FILTER_DATASETS: dict[str, tuple[Any, str]] = {
+    "product": (store, "get_all_products"),
+    "customer": (customer_store, "get_all_records"),
+    "archive": (archive_store, "get_all_records"),
+    "inventory": (inventory_store, "get_all_records"),
+    "price": (price_store, "get_all_records"),
+}
+
+
+@app.post("/api/filter-options/{dataset}/{version_id}")
+def filter_options(
+    dataset: str, version_id: int, payload: FilterOptionsPayload
+) -> dict:
+    source = _FILTER_DATASETS.get(dataset)
+    if source is None:
+        raise HTTPException(status_code=404, detail=f"未知的数据模块：{dataset}")
+    storage, method_name = source
+    try:
+        items = getattr(storage, method_name)(version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    filters = dict(payload.filters or {})
+    filters.pop(payload.field, None)
+    filtered = apply_filters(items, filters, kind=dataset)
+    return build_filter_options(
+        filtered, payload.field, payload.search, payload.limit
+    )
 
 
 _DATASET_LABELS = {
@@ -591,6 +635,7 @@ def query_version_products(version_id: int, payload: ProductQuery) -> dict:
         price_class=payload.price_class,
         tags=payload.tags,
         status=payload.status,
+        filters=payload.filters or {},
         sort=payload.sort,
         order=payload.order,
         page=payload.page,
@@ -771,6 +816,7 @@ def query_customer_records(version_id: int, payload: CustomerQuery) -> dict:
         business_type=payload.business_type,
         point_tiers=payload.point_tiers,
         status=payload.status,
+        filters=payload.filters or {},
         sort=payload.sort,
         order=payload.order,
         page=payload.page,
@@ -954,6 +1000,7 @@ def query_archive_records(version_id: int, payload: ArchiveQuery) -> dict:
             terminal_category=payload.terminal_category,
             business_district=payload.business_district,
             status=payload.status,
+            filters=payload.filters or {},
             sort=payload.sort,
             order=payload.order,
             page=payload.page,
@@ -1128,6 +1175,7 @@ def query_inventory_records(version_id: int, payload: InventoryQuery) -> dict:
             version_id,
             search=payload.search,
             status=payload.status,
+            filters=payload.filters or {},
             sort=payload.sort,
             order=payload.order,
             page=payload.page,
@@ -1373,6 +1421,7 @@ def query_price_records(version_id: int, payload: PriceQuery) -> dict:
             price_class=payload.price_class,
             relation=payload.relation,
             status=payload.status,
+            filters=payload.filters or {},
             sort=payload.sort,
             order=payload.order,
             page=payload.page,

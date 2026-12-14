@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .customer_cleaner import CustomerCleanResult
+from .filtering import apply_filters
 from .storage import (
     DEFAULT_DB_PATH,
     NotFoundError,
@@ -246,6 +247,7 @@ class CustomerStorage:
         business_type: Any = "",
         point_tiers: Any = "",
         status: Any = "all",
+        filters: dict[str, Any] | None = None,
         sort: str = "row_no",
         order: str = "asc",
         page: int = 1,
@@ -253,11 +255,24 @@ class CustomerStorage:
     ) -> dict[str, Any]:
         self.get_version(version_id)
 
-        districts = _values(district)
-        tiers = _values(tier_text)
-        business_types = _values(business_type)
-        tier_values = _values(point_tiers)
-        statuses = _values(status)
+        extra = dict(filters or {})
+        districts = _values(extra.get("district", district))
+        tiers = _values(extra.get("tier_text", tier_text))
+        business_types = _values(extra.get("business_type", business_type))
+        tier_values = _values(extra.get("point_tiers", point_tiers))
+        statuses = _values(extra.get("status", status))
+        remaining = {
+            key: value
+            for key, value in extra.items()
+            if key
+            not in {
+                "district",
+                "tier_text",
+                "business_type",
+                "point_tiers",
+                "status",
+            }
+        }
         keyword = search.strip().lower()
 
         with self._connection() as connection:
@@ -323,6 +338,8 @@ class CustomerStorage:
                 if not matched:
                     continue
             items.append(item)
+
+        items = apply_filters(items, remaining, kind="customer")
 
         field = (
             sort

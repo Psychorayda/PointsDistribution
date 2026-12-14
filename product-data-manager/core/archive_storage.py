@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .archive_cleaner import ArchiveCleanResult
+from .filtering import normalize_filter_values
 from .storage import (
     DEFAULT_DB_PATH,
     NotFoundError,
@@ -54,6 +55,35 @@ _STATUS_CLAUSES = {
     "normal": "review_status = '正常'",
     "pending": "review_status = '待审核'",
     "cleared": "anomaly_cleared = 1",
+}
+
+_FILTER_COLUMNS = {
+    "row_no",
+    "license_no",
+    "customer_name",
+    "customer_code",
+    "tier_text",
+    "tier_value",
+    "order_cycle",
+    "order_week",
+    "terminal_level",
+    "terminal_category",
+    "business_type",
+    "market_type",
+    "market_subtype",
+    "market_dept",
+    "business_status",
+    "is_cloud_pos",
+    "business_district",
+    "national_market_type",
+    "national_urban_rural_code",
+    "national_business_type",
+    "national_business_subtype",
+    "national_business_district",
+    "is_national_collection_point",
+    "gis_lng",
+    "gis_lat",
+    "review_status",
 }
 
 _SCHEMA = """
@@ -284,6 +314,7 @@ class ArchiveStorage:
         terminal_category: Any = "",
         business_district: Any = "",
         status: Any = "all",
+        filters: dict[str, Any] | None = None,
         sort: str = "row_no",
         order: str = "asc",
         page: int = 1,
@@ -291,6 +322,7 @@ class ArchiveStorage:
     ) -> dict[str, Any]:
         self.get_version(version_id)
 
+        extra = dict(filters or {})
         where = ["version_id = ?"]
         params: list[Any] = [version_id]
 
@@ -308,11 +340,24 @@ class ArchiveStorage:
             )
             params.extend([keyword] * 6)
 
+        handled = {
+            "market_dept",
+            "business_type",
+            "terminal_category",
+            "business_district",
+            "status",
+        }
         for column, value in (
-            ("market_dept", market_dept),
-            ("business_type", business_type),
-            ("terminal_category", terminal_category),
-            ("business_district", business_district),
+            ("market_dept", extra.get("market_dept", market_dept)),
+            ("business_type", extra.get("business_type", business_type)),
+            (
+                "terminal_category",
+                extra.get("terminal_category", terminal_category),
+            ),
+            (
+                "business_district",
+                extra.get("business_district", business_district),
+            ),
         ):
             values = _values(value)
             if values:
@@ -321,7 +366,17 @@ class ArchiveStorage:
                 )
                 params.extend(values)
 
-        statuses = _values(status)
+        for column, value in extra.items():
+            if column in handled or column not in _FILTER_COLUMNS:
+                continue
+            values = normalize_filter_values(value)
+            if values:
+                where.append(
+                    f"{column} IN ({','.join('?' for _ in values)})"
+                )
+                params.extend(values)
+
+        statuses = _values(extra.get("status", status))
         if statuses and "all" not in statuses:
             clauses = [
                 _STATUS_CLAUSES[item]

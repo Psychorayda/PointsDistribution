@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .cleaner import CleanResult
+from .filtering import apply_filters
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -254,6 +255,7 @@ class Storage:
         price_class: Any = "",
         tags: Any = "",
         status: Any = "all",
+        filters: dict[str, Any] | None = None,
         sort: str = "row_no",
         order: str = "asc",
         page: int = 1,
@@ -261,10 +263,16 @@ class Storage:
     ) -> dict[str, Any]:
         self.get_version(version_id)
 
-        manufacturers = _values(manufacturer)
-        price_classes = _values(price_class)
-        tag_values = _values(tags)
-        statuses = _values(status)
+        extra = dict(filters or {})
+        manufacturers = _values(extra.get("manufacturer", manufacturer))
+        price_classes = _values(extra.get("price_class", price_class))
+        tag_values = _values(extra.get("tags", tags))
+        statuses = _values(extra.get("status", status))
+        remaining = {
+            key: value
+            for key, value in extra.items()
+            if key not in {"manufacturer", "price_class", "tags", "status"}
+        }
         keyword = search.strip().lower()
 
         with self._connection() as connection:
@@ -316,6 +324,8 @@ class Storage:
                 if not matched:
                     continue
             items.append(item)
+
+        items = apply_filters(items, remaining, kind="product")
 
         field = sort if sort in _SORT_COLUMNS else "row_no"
         descending = order.lower() == "desc"

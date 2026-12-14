@@ -110,6 +110,24 @@
       ? "—"
       : String(value);
 
+  const canonicalValue = (value) => {
+    if (value === null || value === undefined) {
+      return "";
+    }
+    if (typeof value === "boolean") {
+      return value ? "true" : "false";
+    }
+    if (typeof value === "number" && Number.isInteger(value)) {
+      return String(value);
+    }
+    return String(value).trim();
+  };
+
+  const FLAG_FILTER_OPTIONS = [
+    { value: "true", label: "是" },
+    { value: "false", label: "否" },
+  ];
+
   const MODULE_CONFIGS = {
     product: {
       key: "product",
@@ -1422,6 +1440,7 @@
     month: 0,
     data: null,
     selectedId: null,
+    editingCycle: null,
     loading: false,
   };
 
@@ -1432,6 +1451,10 @@
     tab: "",
     anchor: null,
     temp: new Set(),
+    options: [],
+    total: 0,
+    remote: false,
+    seq: 0,
   };
 
   const pointsState = {
@@ -1442,13 +1465,7 @@
     filtered: [],
     page: 1,
     pageSize: PAGE_SIZE,
-    filters: {
-      search: "",
-      manufacturer: [],
-      price_class: [],
-      price_subclass: [],
-      spread: [],
-    },
+    filters: { search: "" },
     sort: { field: "manual", order: "asc" },
     selection: new Set(),
     readOnly: false,
@@ -1469,13 +1486,7 @@
     filtered: [],
     page: 1,
     pageSize: PAGE_SIZE,
-    filters: {
-      search: "",
-      manufacturer: [],
-      price_class: [],
-      price_subclass: [],
-      spread: [],
-    },
+    filters: { search: "" },
     sort: { field: "manual", order: "asc" },
     selection: new Set(),
     readOnly: true,
@@ -1486,6 +1497,7 @@
   let viewSeq = 0;
   let confirmAction = null;
   let toastTimer = null;
+  let filterSearchTimer = null;
   let uploading = false;
   let pendingUploadFile = null;
   let pendingPriceFile = null;
@@ -1735,6 +1747,9 @@
     cycleLabel: $("cycleLabel"),
     cycleDescription: $("cycleDescription"),
     cycleRemark: $("cycleRemark"),
+    cyclePointRangeField: $("cyclePointRangeField"),
+    cyclePointRange: $("cyclePointRange"),
+    cycleDelete: $("cycleDelete"),
     cycleError: $("cycleError"),
     cycleCancel: $("cycleCancel"),
     cycleConfirm: $("cycleConfirm"),
@@ -1748,7 +1763,7 @@
     calendarToday: $("calendarToday"),
     calendarTitle: $("calendarTitle"),
     calendarGrid: $("calendarGrid"),
-    calendarDetail: $("calendarDetail"),
+    calendarWeekLegend: $("calendarWeekLegend"),
     calendarNewMonth: $("calendarNewMonth"),
     calendarNewWeek: $("calendarNewWeek"),
     filterPopover: $("filterPopover"),
@@ -1859,7 +1874,7 @@
     els.pageJumpInput.disabled = !enabled;
     els.pageJumpGo.disabled = !enabled;
     els.tableHeadRow
-      .querySelectorAll(".filter-btn, .sort-btn")
+      .querySelectorAll(".th-label-btn, .sort-btn")
       .forEach((button) => (button.disabled = !enabled));
   }
 
@@ -1912,9 +1927,31 @@
       });
   }
 
+  function moduleFilterDefs() {
+    const defs = (config().filters || []).map((item) => ({ ...item }));
+    const keys = new Set(defs.map((item) => item.key));
+    for (const column of config().columns || []) {
+      const key = column.filterKey || column.key;
+      if (!key || keys.has(key)) {
+        continue;
+      }
+      defs.push({
+        key,
+        label: column.label,
+        kind: "combo",
+        optionField: column.key,
+        valueField: column.key,
+        dependsOn: [],
+        auto: true,
+      });
+      keys.add(key);
+    }
+    return defs;
+  }
+
   function defaultFilters() {
     const filters = { search: "" };
-    for (const filter of config().filters || []) {
+    for (const filter of moduleFilterDefs()) {
       filters[filter.key] = [];
     }
     return filters;
@@ -2004,48 +2041,40 @@
         th.style.width = `${column.width}px`;
       }
 
-      const label = document.createElement("span");
-      label.className = "th-label";
+      const filterKey = column.filterKey || column.key;
+      const label = document.createElement("button");
+      label.type = "button";
+      label.className = "th-label th-label-btn";
       label.textContent = column.label;
+      if (filterKey) {
+        th.dataset.filterKey = filterKey;
+        label.title = `筛选${column.label}`;
+        label.setAttribute("aria-label", `筛选${column.label}`);
+        label.addEventListener("click", (event) => {
+          event.stopPropagation();
+          openFilterPopover(filterKey, label);
+        });
+        const badge = document.createElement("span");
+        badge.className = "filter-count hidden";
+        label.append(badge);
+      }
       th.append(label);
 
-      if (column.sort || column.filterKey) {
+      if (column.sort) {
+        th.dataset.sortField = column.sort;
         const tools = document.createElement("span");
         tools.className = "th-tools";
-        if (column.sort) {
-          th.dataset.sortField = column.sort;
-          const sortButton = document.createElement("button");
-          sortButton.type = "button";
-          sortButton.className = "sort-btn";
-          sortButton.textContent = "⇅";
-          sortButton.title = "点击切换排序";
-          sortButton.setAttribute("aria-label", `按${column.label}排序`);
-          sortButton.addEventListener("click", (event) => {
-            event.stopPropagation();
-            changeSort(column.sort);
-          });
-          tools.append(sortButton);
-        }
-        if (column.filterKey) {
-          th.dataset.filterKey = column.filterKey;
-          const filterButton = document.createElement("button");
-          filterButton.type = "button";
-          filterButton.className = "filter-btn";
-          filterButton.title = "筛选";
-          filterButton.setAttribute("aria-label", `筛选${column.label}`);
-          filterButton.innerHTML = `
-            <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-              <path d="M4 5h16l-6.2 7.3V19l-3.6-1.8v-4.9L4 5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-            </svg>`;
-          const badge = document.createElement("span");
-          badge.className = "filter-count hidden";
-          filterButton.append(badge);
-          filterButton.addEventListener("click", (event) => {
-            event.stopPropagation();
-            openFilterPopover(column.filterKey, filterButton);
-          });
-          tools.append(filterButton);
-        }
+        const sortButton = document.createElement("button");
+        sortButton.type = "button";
+        sortButton.className = "sort-btn";
+        sortButton.textContent = "⇅";
+        sortButton.title = "点击切换排序";
+        sortButton.setAttribute("aria-label", `按${column.label}排序`);
+        sortButton.addEventListener("click", (event) => {
+          event.stopPropagation();
+          changeSort(column.sort);
+        });
+        tools.append(sortButton);
         th.append(tools);
       }
       els.tableHeadRow.append(th);
@@ -2065,6 +2094,7 @@
   }
 
   async function activateModule(moduleKey) {
+    closeFilterPopover();
     closeCycleModal();
     closeUploadWizard();
     if (settingsState.active) {
@@ -2909,11 +2939,48 @@
     }
     els.cycleLevel.value = level;
     els.cycleId.value = cycle ? String(cycle.id) : "";
+    calendarState.editingCycle = cycle;
     els.cycleError.textContent = "";
     els.cycleError.classList.add("hidden");
     els.cycleLabel.value = cycle?.label || "";
     els.cycleDescription.value = cycle?.description || "";
     els.cycleRemark.value = cycle?.remark || "";
+
+    const showPointRange = Boolean(cycle && cycle.level === "month");
+    els.cyclePointRangeField.classList.toggle("hidden", !showPointRange);
+    els.cyclePointRange.replaceChildren();
+    els.cyclePointRange.append(new Option("跟随最新方案", ""));
+    if (showPointRange) {
+      for (const version of calendarState.pointRanges || []) {
+        els.cyclePointRange.append(
+          new Option(
+            `${version.plan_date}（${version.segment_count} 段）`,
+            String(version.id)
+          )
+        );
+      }
+      els.cyclePointRange.value = cycle.point_range_version_id
+        ? String(cycle.point_range_version_id)
+        : "";
+    }
+
+    const hasChildren =
+      cycle?.level === "month" &&
+      (calendarState.data?.cycles || []).some(
+        (item) => item.level === "week" && item.parent_id === cycle.id
+      );
+    els.cycleDelete.classList.toggle("hidden", !cycle);
+    const canDelete = Boolean(
+      cycle && cycle.status === "empty" && !hasChildren
+    );
+    els.cycleDelete.disabled = !canDelete;
+    els.cycleDelete.title = !cycle
+      ? ""
+      : cycle.status !== "empty"
+        ? "周期内已有数据，请先清理版本"
+        : hasChildren
+          ? "请先删除该月下的周度小版本"
+          : "删除该空周期";
 
     const today = options.presetDate || todayValue();
     if (level === "month") {
@@ -2980,6 +3047,33 @@
 
   function closeCycleModal() {
     els.cycleOverlay.classList.add("hidden");
+    calendarState.editingCycle = null;
+  }
+
+  function deleteEditingCycle() {
+    const cycle = calendarState.editingCycle;
+    if (!cycle) {
+      return;
+    }
+    openConfirm({
+      title: "删除版本周期",
+      text: `将删除「${cycle.label}」这个空周期，删除后无法恢复。`,
+      confirmLabel: "确认删除",
+      danger: true,
+      action: async () => {
+        try {
+          await api(`/api/version-center/cycles/${cycle.id}`, {
+            method: "DELETE",
+          });
+          toast("周期已删除", "success");
+          calendarState.selectedId = null;
+          closeCycleModal();
+          await loadCalendar();
+        } catch (error) {
+          toast(error.message, "error", 6000);
+        }
+      },
+    });
   }
 
   async function confirmCycle() {
@@ -3006,6 +3100,16 @@
         return;
       }
       payload.parent_id = Number(els.cycleParent.value);
+    }
+    if (
+      editingId &&
+      level === "month" &&
+      !els.cyclePointRangeField.classList.contains("hidden")
+    ) {
+      payload.point_range_version_id = els.cyclePointRange.value
+        ? Number(els.cyclePointRange.value)
+        : null;
+      payload.update_point_range = true;
     }
     try {
       if (editingId) {
@@ -3633,17 +3737,20 @@
   // ---------- records / table ----------
 
   function buildQueryPayload() {
-    const payload = {
+    const filters = {};
+    for (const [key, value] of Object.entries(state.filters)) {
+      if (key !== "search" && Array.isArray(value) && value.length) {
+        filters[key] = value;
+      }
+    }
+    return {
       search: state.filters.search,
+      filters,
       sort: state.sort.field,
       order: state.sort.order,
       page: state.page,
       page_size: state.pageSize,
     };
-    for (const filter of config().filters || []) {
-      payload[filter.key] = state.filters[filter.key] ?? [];
-    }
-    return payload;
   }
 
   async function loadRecords(seq) {
@@ -3889,55 +3996,168 @@
     checkbox.disabled = items.length === 0;
   }
 
-  function filterDef(key) {
-    return (config().filters || []).find((item) => item.key === key) || null;
+  const SPREAD_FILTER_OPTIONS = [
+    { value: "inversion", label: "倒挂（价差<0）" },
+    { value: "premium", label: "溢价（价差>0）" },
+    { value: "flat", label: "持平（价差=0）" },
+  ];
+
+  const POINTS_COLUMNS = [
+    { key: "seq", label: "序号", className: "points-num", sort: "seq" },
+    { key: "name", label: "商品名称", sort: "name" },
+    { key: "manufacturer", label: "生产厂商", sort: "manufacturer" },
+    { key: "price_class", label: "价类", sort: "price_class" },
+    { key: "price_subclass", label: "价类细分", sort: "price_subclass" },
+    {
+      key: "wholesale_price",
+      label: "批发价",
+      className: "points-num",
+      sort: "wholesale_price",
+    },
+    {
+      key: "spread",
+      label: "价差",
+      className: "points-num",
+      sort: "spread",
+      filterKey: "spread",
+      filterKind: "static",
+      filterOptions: SPREAD_FILTER_OPTIONS,
+    },
+    {
+      key: "loss_points",
+      label: "亏损积分",
+      className: "points-num",
+      sort: "loss_points",
+    },
+    {
+      key: "base_points",
+      label: "基础积分",
+      className: "points-num",
+      sort: "base_points",
+    },
+    {
+      key: "estimated_points",
+      label: "测算积分",
+      className: "points-num",
+      sort: "estimated_points",
+    },
+    {
+      key: "previous_points",
+      label: "上期积分",
+      className: "points-num",
+      sort: "previous_points",
+    },
+    {
+      key: "current_points",
+      label: "本期积分",
+      className: "points-num",
+      sort: "current_points",
+    },
+    {
+      key: "priority",
+      label: "优先级",
+      className: "points-priority",
+      sort: "priority",
+    },
+    {
+      key: "is_enabled",
+      label: "是否启用",
+      className: "points-flag",
+      filterKind: "static",
+      filterOptions: FLAG_FILTER_OPTIONS,
+    },
+    {
+      key: "is_manual",
+      label: "是否人工赋分",
+      className: "points-flag",
+      filterKind: "static",
+      filterOptions: FLAG_FILTER_OPTIONS,
+    },
+  ];
+
+  const INCENTIVE_COLUMNS = [
+    { key: "seq", label: "序号", className: "points-num", sort: "seq" },
+    { key: "name", label: "商品名称", sort: "name" },
+    { key: "manufacturer", label: "生产厂商", sort: "manufacturer" },
+    { key: "price_class", label: "价类", sort: "price_class" },
+    { key: "price_subclass", label: "价类细分", sort: "price_subclass" },
+    {
+      key: "wholesale_price",
+      label: "批发价",
+      className: "points-num",
+      sort: "wholesale_price",
+    },
+    {
+      key: "spread_points",
+      label: "顺价积分",
+      className: "points-num",
+      sort: "spread_points",
+    },
+    {
+      key: "estimated_points",
+      label: "测算积分",
+      className: "points-num",
+      sort: "estimated_points",
+    },
+    {
+      key: "previous_points",
+      label: "上期积分",
+      className: "points-num",
+      sort: "previous_points",
+    },
+    {
+      key: "current_points",
+      label: "本期积分",
+      className: "points-num",
+      sort: "current_points",
+    },
+    {
+      key: "priority",
+      label: "优先级",
+      className: "points-priority",
+      sort: "priority",
+    },
+    {
+      key: "is_enabled",
+      label: "是否启用",
+      className: "points-flag",
+      filterKind: "static",
+      filterOptions: FLAG_FILTER_OPTIONS,
+    },
+    {
+      key: "is_manual",
+      label: "是否人工赋分",
+      className: "points-flag",
+      filterKind: "static",
+      filterOptions: FLAG_FILTER_OPTIONS,
+    },
+  ];
+
+  function columnFilterDef(column) {
+    return {
+      key: column.filterKey || column.key,
+      label: column.label,
+      kind: column.filterKind || "combo",
+      options: column.filterOptions,
+      valueField: column.key,
+      dependsOn: column.dependsOn || [],
+    };
   }
 
   function pointsFilterDefs() {
-    return [
-      {
-        key: "manufacturer",
-        label: "生产厂商",
-        kind: "combo",
-        valueField: "manufacturer",
-        dependsOn: [],
-      },
-      {
-        key: "price_class",
-        label: "价类",
-        kind: "combo",
-        valueField: "price_class",
-        dependsOn: ["manufacturer"],
-      },
-      {
-        key: "price_subclass",
-        label: "价类细分",
-        kind: "combo",
-        valueField: "price_subclass",
-        dependsOn: ["manufacturer", "price_class"],
-      },
-      {
-        key: "spread",
-        label: "价差",
-        kind: "static",
-        options: [
-          { value: "inversion", label: "倒挂（价差<0）" },
-          { value: "premium", label: "溢价（价差>0）" },
-          { value: "flat", label: "持平（价差=0）" },
-        ],
-      },
-    ];
+    return POINTS_COLUMNS.map(columnFilterDef);
   }
 
   function incentiveFilterDefs() {
-    const defs = pointsFilterDefs();
-    defs[defs.length - 1] = {
-      key: "spread",
-      label: "顺价积分",
-      kind: "static",
-      options: [{ value: "positive", label: "顺价 > 0" }],
-    };
-    return defs;
+    return INCENTIVE_COLUMNS.map(columnFilterDef);
+  }
+
+  function defaultColumnFilters(defs) {
+    const filters = { search: "" };
+    for (const def of defs) {
+      filters[def.key] = [];
+    }
+    return filters;
   }
 
   function contextState(context) {
@@ -3957,7 +4177,7 @@
     if (context === "incentive") {
       return incentiveFilterDefs();
     }
-    return config().filters || [];
+    return moduleFilterDefs();
   }
 
   function contextEntries(context) {
@@ -3970,81 +4190,164 @@
     return [];
   }
 
-  function filterOptionSource(def, context) {
+  function filterValueMatchesEntry(entry, field, value, context) {
+    if (field === "spread") {
+      const spread = entry.spread;
+      if (value === "inversion") {
+        return spread !== null && spread !== undefined && spread < 0;
+      }
+      if (value === "premium") {
+        return spread !== null && spread !== undefined && spread > 0;
+      }
+      if (value === "flat") {
+        return spread !== null && spread !== undefined && spread === 0;
+      }
+      return false;
+    }
+    return canonicalValue(entry[field]) === value;
+  }
+
+  function entryMatchesFilters(
+    entry,
+    filters,
+    defs,
+    context,
+    excludeKey = null
+  ) {
+    for (const def of defs) {
+      if (def.key === excludeKey) {
+        continue;
+      }
+      const values = filters[def.key];
+      if (!Array.isArray(values) || !values.length) {
+        continue;
+      }
+      const field = def.valueField || def.key;
+      if (
+        !values.some((value) =>
+          filterValueMatchesEntry(entry, field, canonicalValue(value), context)
+        )
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function localFilterOptions(def, context) {
     if (def.kind === "static") {
       return (def.options || []).map((item) => ({
         value: String(item.value),
         label: item.label,
+        count: null,
       }));
     }
-    if (def.kind === "ranges") {
-      return (state.summary?.point_ranges || []).map((item) => ({
-        value: String(item.seq),
-        label: `第${item.seq}档 · ${item.label}（${item.count}）`,
-      }));
-    }
-    if (def.kind !== "combo") {
-      return [];
-    }
-    const contextData = contextState(context);
-    if (context === "table" && state.summary?.filter_options?.length) {
-      const counts = new Map();
-      for (const row of state.summary.filter_options) {
-        let allowed = true;
-        for (const other of contextDefs(context)) {
-          if (other.kind !== "combo" || other.key === def.key) {
-            continue;
-          }
-          const selected = contextData.filters[other.key] || [];
-          if (
-            selected.length &&
-            !selected.includes(String(row[other.valueField] ?? ""))
-          ) {
-            allowed = false;
-            break;
-          }
-        }
-        if (!allowed) {
-          continue;
-        }
-        const value = String(row[def.valueField] ?? "").trim();
-        if (!value) {
-          continue;
-        }
-        counts.set(value, (counts.get(value) || 0) + Number(row.count || 0));
-      }
-      return Array.from(counts.entries())
-        .sort((left, right) => right[1] - left[1])
-        .map(([value, count]) => ({ value, label: `${value}（${count}）` }));
-    }
+    const filters = contextState(context).filters;
+    const defs = contextDefs(context);
+    const entries = contextEntries(context).filter((entry) =>
+      entryMatchesFilters(entry, filters, defs, context, def.key)
+    );
+    const field = def.valueField || def.key;
     const counts = new Map();
-    for (const entry of contextEntries(context)) {
-      let allowed = true;
-      for (const other of contextDefs(context)) {
-        if (other.kind !== "combo" || other.key === def.key) {
-          continue;
-        }
-        const selected = contextData.filters[other.key] || [];
-        if (
-          selected.length &&
-          !selected.includes(String(entry[other.valueField] ?? ""))
-        ) {
-          allowed = false;
-          break;
-        }
-      }
-      if (!allowed) {
-        continue;
-      }
-      const value = String(entry[def.valueField] ?? "").trim();
-      if (!value) {
-        continue;
-      }
+    for (const entry of entries) {
+      const value = canonicalValue(entry[field]);
       counts.set(value, (counts.get(value) || 0) + 1);
     }
     return Array.from(counts.entries())
-      .sort((left, right) => right[1] - left[1])
-      .map(([value, count]) => ({ value, label: `${value}（${count}）` }));
+      .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
+      .map(([value, count]) => ({
+        value,
+        label: value === "" ? "（空值）" : value,
+        count,
+      }));
+  }
+
+  async function refreshFilterOptions() {
+    const def = contextDefs(filterState.context).find(
+      (item) => item.key === filterState.key
+    );
+    if (!def) {
+      return;
+    }
+    const seq = ++filterState.seq;
+    const keyword = els.filterPopoverSearch.value.trim();
+    filterState.remote = false;
+    if (def.kind === "static") {
+      filterState.options = localFilterOptions(def, filterState.context);
+      filterState.total = filterState.options.length;
+      renderFilterPopoverOptions();
+      return;
+    }
+    if (def.kind === "ranges") {
+      filterState.options = (state.summary?.point_ranges || []).map((item) => ({
+        value: String(item.seq),
+        label: `第${item.seq}档 · ${item.label}（${item.count}）`,
+        count: null,
+      }));
+      filterState.total = filterState.options.length;
+      renderFilterPopoverOptions();
+      return;
+    }
+    if (filterState.context === "table") {
+      const versionId = state.activeVersionId;
+      if (!versionId) {
+        filterState.options = [];
+        filterState.total = 0;
+        renderFilterPopoverOptions();
+        return;
+      }
+      const filters = {};
+      for (const [key, value] of Object.entries(state.filters)) {
+        if (key === "search" || key === def.key) {
+          continue;
+        }
+        if (Array.isArray(value) && value.length) {
+          filters[key] = value;
+        }
+      }
+      showFilterOptionsLoading();
+      try {
+        const data = await api(
+          `/api/filter-options/${config().key}/${versionId}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              field: def.valueField || def.key,
+              search: keyword,
+              filters,
+              limit: 200,
+            }),
+          }
+        );
+        if (seq !== filterState.seq) {
+          return;
+        }
+        filterState.remote = true;
+        filterState.options = data.options || [];
+        filterState.total = data.total || 0;
+      } catch (error) {
+        if (seq !== filterState.seq) {
+          return;
+        }
+        filterState.options = [];
+        filterState.total = 0;
+        toast(`加载筛选选项失败：${error.message}`, "error", 5000);
+      }
+      renderFilterPopoverOptions();
+      return;
+    }
+    filterState.options = localFilterOptions(def, filterState.context);
+    filterState.total = filterState.options.length;
+    renderFilterPopoverOptions();
+  }
+
+  function showFilterOptionsLoading() {
+    els.filterPopoverOptions.replaceChildren();
+    const loading = document.createElement("div");
+    loading.className = "filter-option-empty";
+    loading.textContent = "加载中…";
+    els.filterPopoverOptions.append(loading);
   }
 
   function openFilterPopover(key, anchor, context = "table") {
@@ -4057,9 +4360,11 @@
     filterState.context = context;
     filterState.anchor = anchor;
     filterState.temp = new Set(contextState(context).filters[key] || []);
+    filterState.options = [];
+    filterState.total = 0;
+    filterState.remote = false;
     els.filterPopoverTitle.textContent = `筛选 · ${def.label}`;
     els.filterPopoverSearch.value = "";
-    renderFilterPopoverOptions();
     els.filterPopover.classList.remove("hidden");
     const rect = anchor.getBoundingClientRect();
     const width = 280;
@@ -4070,28 +4375,32 @@
     els.filterPopover.style.top = `${Math.max(12, top)}px`;
     els.filterPopover.style.width = `${width}px`;
     els.filterPopoverSearch.focus();
+    refreshFilterOptions();
   }
 
   function renderFilterPopoverOptions() {
-    const def = contextDefs(filterState.context).find(
-      (item) => item.key === filterState.key
-    );
-    if (!def) {
-      return;
-    }
     const keyword = els.filterPopoverSearch.value.trim().toLowerCase();
-    const options = filterOptionSource(def, filterState.context).filter(
-      (item) => !keyword || item.label.toLowerCase().includes(keyword)
+    const source = filterState.options || [];
+    const options = keyword
+      ? source.filter(
+          (item) =>
+            String(item.label).toLowerCase().includes(keyword) ||
+            String(item.value).toLowerCase().includes(keyword)
+        )
+      : source;
+    const visible = new Set(options.map((item) => item.value));
+    const missing = Array.from(filterState.temp).filter(
+      (value) => !visible.has(value)
     );
     els.filterPopoverOptions.replaceChildren();
-    if (!options.length) {
+    if (!options.length && !missing.length) {
       const empty = document.createElement("div");
       empty.className = "filter-option-empty";
       empty.textContent = "暂无可选项";
       els.filterPopoverOptions.append(empty);
       return;
     }
-    for (const option of options) {
+    const renderOption = (option) => {
       const label = document.createElement("label");
       label.className = "filter-option";
       const checkbox = document.createElement("input");
@@ -4106,9 +4415,35 @@
         }
       });
       const text = document.createElement("span");
-      text.textContent = option.label;
+      text.textContent =
+        option.count === null || option.count === undefined
+          ? option.label
+          : `${option.label}（${option.count}）`;
       label.append(checkbox, text);
       els.filterPopoverOptions.append(label);
+    };
+    if (missing.length) {
+      const hint = document.createElement("div");
+      hint.className = "filter-option-group";
+      hint.textContent = "已选";
+      els.filterPopoverOptions.append(hint);
+      for (const value of missing) {
+        renderOption({
+          value,
+          label: value === "" ? "（空值）" : value,
+          count: null,
+        });
+      }
+    }
+    for (const option of options) {
+      renderOption(option);
+    }
+    if (filterState.remote && filterState.total > source.length) {
+      const hint = document.createElement("div");
+      hint.className = "filter-option-empty";
+      hint.textContent =
+        `共 ${filterState.total} 项，当前显示前 ${source.length} 项，可继续输入搜索`;
+      els.filterPopoverOptions.append(hint);
     }
   }
 
@@ -5404,7 +5739,22 @@
     const daysInMonth = new Date(year, month, 0).getDate();
     const cycles = calendarState.data?.cycles || [];
     const monthCycles = cycles.filter((item) => item.level === "month");
-    const weekCycles = cycles.filter((item) => item.level === "week");
+    const weekCycles = cycles
+      .filter((item) => item.level === "week")
+      .sort((left, right) =>
+        left.period_start.localeCompare(right.period_start)
+      );
+    const weeks = weekCycles.map((week) => {
+      const start = new Date(`${week.period_start}T00:00:00`);
+      const dayIndex = Math.floor(start.getTime() / 86400000);
+      return {
+        ...week,
+        tone: ((dayIndex % 8) + 8) % 8,
+      };
+    });
+    const lastOfMonth = `${year}-${String(month).padStart(2, "0")}-${String(
+      daysInMonth
+    ).padStart(2, "0")}`;
 
     for (let index = 0; index < leading; index += 1) {
       const cell = document.createElement("div");
@@ -5449,18 +5799,36 @@
         cell.append(tag);
       }
 
-      const todays = weekCycles.filter(
+      const todays = weeks.filter(
         (item) => item.period_start <= dateText && item.period_end >= dateText
       );
       for (const week of todays) {
+        const visibleStart =
+          week.period_start < firstOfMonth ? firstOfMonth : week.period_start;
+        const visibleEnd =
+          week.period_end > lastOfMonth ? lastOfMonth : week.period_end;
+        cell.classList.add(`week-tone-${week.tone}`);
+        if (dateText === visibleStart) {
+          cell.classList.add("week-start");
+        }
+        if (dateText === visibleEnd) {
+          cell.classList.add("week-end");
+        }
+        if (dateText !== visibleStart) {
+          continue;
+        }
         const chip = document.createElement("button");
         chip.type = "button";
-        chip.className = `calendar-week-chip is-${week.status || "empty"}`;
-        chip.textContent = week.label;
-        chip.title = `${week.period_start} ~ ${week.period_end}`;
+        chip.className = "calendar-week-chip";
         if (week.id === calendarState.selectedId) {
           chip.classList.add("is-active");
         }
+        chip.title = `${week.label}（${week.period_start} ~ ${week.period_end}）`;
+        const dot = document.createElement("i");
+        dot.className = `calendar-week-status is-${week.status || "empty"}`;
+        const text = document.createElement("span");
+        text.textContent = week.label;
+        chip.append(dot, text);
         chip.addEventListener("click", (event) => {
           event.stopPropagation();
           selectCalendarCycle(week.id);
@@ -5483,174 +5851,40 @@
       els.calendarGrid.append(cell);
     }
 
-    renderCalendarDetail();
+    renderCalendarWeekLegend(weeks);
   }
 
   function selectCalendarCycle(cycleId) {
-    calendarState.selectedId = cycleId;
-    renderCalendar();
-  }
-
-  function renderCalendarDetail() {
-    const cycles = calendarState.data?.cycles || [];
-    const cycle = cycles.find((item) => item.id === calendarState.selectedId);
-    els.calendarDetail.replaceChildren();
+    const cycle = (calendarState.data?.cycles || []).find(
+      (item) => item.id === cycleId
+    );
     if (!cycle) {
-      const empty = document.createElement("div");
-      empty.className = "calendar-detail-empty";
-      empty.textContent = "点击日历中的周期或日期开始设置";
-      els.calendarDetail.append(empty);
       return;
     }
-    const statusLabels = {
-      ready: "已有数据",
-      anomaly: "有异常",
-      empty: "尚无数据",
-    };
-    const head = document.createElement("div");
-    head.className = "calendar-detail-head";
-    const title = document.createElement("strong");
-    title.textContent = cycle.level === "month" ? "月度大版本" : "周度小版本";
-    const status = document.createElement("span");
-    status.className = `calendar-status is-${cycle.status || "empty"}`;
-    status.textContent =
-      `${statusLabels[cycle.status] || "尚无数据"}` +
-      (cycle.version_count ? ` · ${cycle.version_count} 个版本` : "");
-    head.append(title, status);
+    calendarState.selectedId = cycleId;
+    renderCalendar();
+    openCycleModal(cycle.level, { cycle });
+  }
 
-    const form = document.createElement("div");
-    form.className = "calendar-form";
-    const field = (label, input) => {
-      const wrapper = document.createElement("label");
-      wrapper.className = "calendar-field";
-      const span = document.createElement("span");
-      span.textContent = label;
-      wrapper.append(span, input);
-      form.append(wrapper);
-      return input;
-    };
-
-    const labelInput = document.createElement("input");
-    labelInput.type = "text";
-    labelInput.value = cycle.label;
-    field("名称", labelInput);
-
-    const startInput = document.createElement("input");
-    startInput.type = "date";
-    startInput.value = cycle.period_start;
-    field("开始日期", startInput);
-
-    const endInput = document.createElement("input");
-    endInput.type = "date";
-    endInput.value = cycle.period_end;
-    field("结束日期", endInput);
-
-    const descInput = document.createElement("textarea");
-    descInput.rows = 2;
-    descInput.value = cycle.description || "";
-    field("描述", descInput);
-
-    const remarkInput = document.createElement("textarea");
-    remarkInput.rows = 2;
-    remarkInput.value = cycle.remark || "";
-    field("备注", remarkInput);
-
-    let rangeSelect = null;
-    if (cycle.level === "month") {
-      rangeSelect = document.createElement("select");
-      rangeSelect.append(new Option("跟随最新方案", ""));
-      for (const version of calendarState.pointRanges || []) {
-        rangeSelect.append(
-          new Option(
-            `${version.plan_date}（${version.segment_count} 段）`,
-            String(version.id)
-          )
-        );
-      }
-      rangeSelect.value = cycle.point_range_version_id
-        ? String(cycle.point_range_version_id)
-        : "";
-      field("积分区间方案", rangeSelect);
+  function renderCalendarWeekLegend(weekCycles) {
+    els.calendarWeekLegend.replaceChildren();
+    els.calendarWeekLegend.classList.toggle("hidden", !weekCycles.length);
+    if (!weekCycles.length) {
+      return;
     }
-
-    const hint = document.createElement("p");
-    hint.className = "calendar-detail-hint";
-    hint.textContent =
-      cycle.status === "empty"
-        ? "该周期内还没有数据版本，可以修改时间范围或删除。"
-        : "该周期已有数据版本，调整时间范围不会移动已有数据。";
-
-    const actions = document.createElement("div");
-    actions.className = "calendar-detail-actions";
-    const save = document.createElement("button");
-    save.type = "button";
-    save.className = "btn btn-primary btn-small";
-    save.textContent = "保存";
-    save.addEventListener("click", async () => {
-      const payload = {
-        label: labelInput.value.trim() || undefined,
-        description: descInput.value.trim(),
-        remark: remarkInput.value.trim(),
-        period_start: startInput.value,
-        period_end: endInput.value,
-      };
-      if (rangeSelect) {
-        payload.point_range_version_id = rangeSelect.value
-          ? Number(rangeSelect.value)
-          : null;
-        payload.update_point_range = true;
-      }
-      try {
-        await api(`/api/version-center/cycles/${cycle.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-        });
-        toast("周期已保存", "success");
-        await loadCalendar();
-      } catch (error) {
-        toast(error.message, "error", 6000);
-      }
-    });
-
-    const remove = document.createElement("button");
-    remove.type = "button";
-    remove.className = "btn btn-danger-ghost btn-small";
-    remove.textContent = "删除周期";
-    const hasChildren =
-      cycle.level === "month" &&
-      cycles.some(
-        (item) => item.level === "week" && item.parent_id === cycle.id
-      );
-    remove.disabled = cycle.status !== "empty" || hasChildren;
-    remove.title =
-      cycle.status !== "empty"
-        ? "周期内已有数据，请先清理版本"
-        : hasChildren
-          ? "请先删除该月下的周度小版本"
-          : "删除该空周期";
-    remove.addEventListener("click", () => {
-      openConfirm({
-        title: "删除版本周期",
-        text: `将删除「${cycle.label}」这个空周期，删除后无法恢复。`,
-        confirmLabel: "确认删除",
-        danger: true,
-        action: async () => {
-          try {
-            await api(`/api/version-center/cycles/${cycle.id}`, {
-              method: "DELETE",
-            });
-            toast("周期已删除", "success");
-            calendarState.selectedId = null;
-            await loadCalendar();
-          } catch (error) {
-            toast(error.message, "error", 6000);
-          }
-        },
-      });
-    });
-    actions.append(save, remove);
-    els.calendarDetail.append(head, form, hint, actions);
+    for (const week of weekCycles) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = `calendar-week-legend-item week-tone-${week.tone}`;
+      item.title = `${week.label}（${week.period_start} ~ ${week.period_end}）`;
+      const dot = document.createElement("i");
+      dot.className = `calendar-week-legend-dot is-${week.status || "empty"}`;
+      const text = document.createElement("span");
+      text.textContent = week.label;
+      item.append(dot, text);
+      item.addEventListener("click", () => selectCalendarCycle(week.id));
+      els.calendarWeekLegend.append(item);
+    }
   }
 
   async function enterSettings(section = "calendar") {
@@ -6031,13 +6265,7 @@
     pointsState.page = 1;
     pointsState.tab = "nurture";
     pointsState.cycleId = null;
-    pointsState.filters = {
-      search: "",
-      manufacturer: [],
-      price_class: [],
-      price_subclass: [],
-      spread: [],
-    };
+    pointsState.filters = defaultColumnFilters(pointsFilterDefs());
     pointsState.sort = { field: "manual", order: "asc" };
     incentiveState.detail = null;
     incentiveState.periods = [];
@@ -6048,13 +6276,7 @@
     incentiveState.readOnly = true;
     incentiveState.dirty = false;
     incentiveState.page = 1;
-    incentiveState.filters = {
-      search: "",
-      manufacturer: [],
-      price_class: [],
-      price_subclass: [],
-      spread: [],
-    };
+    incentiveState.filters = defaultColumnFilters(incentiveFilterDefs());
     incentiveState.sort = { field: "manual", order: "asc" };
 
     await loadPointsCycleOptions();
@@ -6404,9 +6626,7 @@
   function computePointsFiltered() {
     const filters = pointsState.filters;
     const keyword = String(filters.search || "").trim().toLowerCase();
-    const selected = (key) =>
-      Array.isArray(filters[key]) ? filters[key] : [];
-    const spreadValues = selected("spread");
+    const defs = pointsFilterDefs();
     const entries = (pointsState.entries || []).filter((entry) => {
       if (keyword) {
         const text = [entry.name, entry.barcode, entry.manufacturer]
@@ -6416,31 +6636,7 @@
           return false;
         }
       }
-      for (const key of ["manufacturer", "price_class", "price_subclass"]) {
-        const values = selected(key);
-        if (values.length && !values.includes(entry[key])) {
-          return false;
-        }
-      }
-      if (spreadValues.length) {
-        const spread = entry.spread;
-        const matched = spreadValues.some((value) => {
-          if (value === "inversion") {
-            return spread !== null && spread < 0;
-          }
-          if (value === "premium") {
-            return spread !== null && spread > 0;
-          }
-          if (value === "flat") {
-            return spread !== null && spread === 0;
-          }
-          return false;
-        });
-        if (!matched) {
-          return false;
-        }
-      }
-      return true;
+      return entryMatchesFilters(entry, filters, defs, "points");
     });
     pointsState.filtered = sortPointEntries(entries, pointsState.sort);
   }
@@ -6518,6 +6714,66 @@
     renderIncentiveTable();
   }
 
+  function buildPointsHeader(rowEl, columns, context) {
+    const contextData = contextState(context);
+    for (const column of columns) {
+      const th = document.createElement("th");
+      if (column.className) {
+        th.className = column.className;
+      }
+      const filterKey = column.filterKey || column.key;
+      const label = document.createElement("button");
+      label.type = "button";
+      label.className = "th-label th-label-btn";
+      label.textContent = column.label;
+      if (filterKey) {
+        label.title = `筛选${column.label}`;
+        label.setAttribute("aria-label", `筛选${column.label}`);
+        const values = contextData.filters[filterKey] || [];
+        if (values.length) {
+          label.classList.add("is-filtered");
+        }
+        label.addEventListener("click", (event) => {
+          event.stopPropagation();
+          openFilterPopover(filterKey, label, context);
+        });
+        const badge = document.createElement("span");
+        badge.className = `filter-count${values.length ? "" : " hidden"}`;
+        badge.textContent = values.length ? String(values.length) : "";
+        label.append(badge);
+      }
+      th.append(label);
+
+      if (column.sort) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "sort-btn";
+        const active = contextData.sort.field === column.sort;
+        button.textContent = active
+          ? contextData.sort.order === "asc"
+            ? "▲"
+            : "▼"
+          : "⇅";
+        button.title = "点击切换排序";
+        if (active) {
+          th.classList.add("is-sorted");
+        }
+        button.addEventListener("click", () => {
+          if (context === "points") {
+            changePointsSort(column.sort);
+          } else {
+            changeIncentiveSort(column.sort);
+          }
+        });
+        const tools = document.createElement("span");
+        tools.className = "th-tools";
+        tools.append(button);
+        th.append(tools);
+      }
+      rowEl.append(th);
+    }
+  }
+
   function renderPointsTable() {
     const total = pointsState.filtered.length;
     const totalPages = Math.max(1, Math.ceil(total / pointsState.pageSize));
@@ -6531,7 +6787,7 @@
     els.pointsHeadRow.replaceChildren();
 
     const headCheck = document.createElement("th");
-    headCheck.className = "points-check";
+    headCheck.className = "select-col";
     const headCheckbox = document.createElement("input");
     headCheckbox.type = "checkbox";
     headCheckbox.disabled = pointsState.readOnly;
@@ -6557,79 +6813,7 @@
     headCheck.append(headCheckbox);
     els.pointsHeadRow.append(headCheck);
 
-    const columns = [
-      { label: "序号", className: "points-num", sort: "seq" },
-      { label: "商品名称", sort: "name" },
-      { label: "生产厂商", sort: "manufacturer", filter: "manufacturer" },
-      { label: "价类", sort: "price_class", filter: "price_class" },
-      { label: "价类细分", sort: "price_subclass", filter: "price_subclass" },
-      { label: "批发价", className: "points-num", sort: "wholesale_price" },
-      { label: "价差", className: "points-num", sort: "spread", filter: "spread" },
-      { label: "亏损积分", className: "points-num", sort: "loss_points" },
-      { label: "基础积分", className: "points-num", sort: "base_points" },
-      { label: "测算积分", className: "points-num", sort: "estimated_points" },
-      { label: "上期积分", className: "points-num", sort: "previous_points" },
-      { label: "本期积分", className: "points-num", sort: "current_points" },
-      { label: "优先级", className: "points-priority", sort: "priority" },
-      { label: "是否启用", className: "points-flag" },
-      { label: "是否人工赋分", className: "points-flag" },
-    ];
-    for (const column of columns) {
-      const th = document.createElement("th");
-      if (column.className) {
-        th.className = column.className;
-      }
-      const label = document.createElement("span");
-      label.className = "th-label";
-      label.textContent = column.label;
-      th.append(label);
-      if (column.sort || column.filter) {
-        const tools = document.createElement("span");
-        tools.className = "th-tools";
-        if (column.sort) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = "sort-btn";
-          const active = pointsState.sort.field === column.sort;
-          button.textContent = active
-            ? pointsState.sort.order === "asc"
-              ? "▲"
-              : "▼"
-            : "⇅";
-          button.title = "点击切换排序";
-          if (active) {
-            th.classList.add("is-sorted");
-          }
-          button.addEventListener("click", () =>
-            changePointsSort(column.sort)
-          );
-          tools.append(button);
-        }
-        if (column.filter) {
-          const values = pointsState.filters[column.filter] || [];
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = `filter-btn${values.length ? " is-filtered" : ""}`;
-          button.title = "筛选";
-          button.innerHTML = `
-            <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-              <path d="M4 5h16l-6.2 7.3V19l-3.6-1.8v-4.9L4 5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-            </svg>`;
-          if (values.length) {
-            const badge = document.createElement("span");
-            badge.className = "filter-count";
-            badge.textContent = String(values.length);
-            button.append(badge);
-          }
-          button.addEventListener("click", () =>
-            openFilterPopover(column.filter, button, "points")
-          );
-          tools.append(button);
-        }
-        th.append(tools);
-      }
-      els.pointsHeadRow.append(th);
-    }
+    buildPointsHeader(els.pointsHeadRow, POINTS_COLUMNS, "points");
 
     els.pointsBody.replaceChildren();
 
@@ -6659,7 +6843,7 @@
     tr.classList.toggle("is-disabled", !entry.is_enabled);
 
     const checkCell = document.createElement("td");
-    checkCell.className = "points-check";
+    checkCell.className = "select-col";
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.checked = pointsState.selection.has(entry.item_id);
@@ -7513,13 +7697,7 @@
 
     if (!incentiveState.period) {
       incentiveState.filtered = [];
-      incentiveState.filters = {
-        search: "",
-        manufacturer: [],
-        price_class: [],
-        price_subclass: [],
-        spread: [],
-      };
+      incentiveState.filters = defaultColumnFilters(incentiveFilterDefs());
       incentiveState.sort = { field: "manual", order: "asc" };
       els.incentiveSummary.replaceChildren();
       els.incentiveHeadRow.replaceChildren();
@@ -7606,9 +7784,7 @@
   function computeIncentiveFiltered() {
     const filters = incentiveState.filters;
     const keyword = String(filters.search || "").trim().toLowerCase();
-    const selected = (key) =>
-      Array.isArray(filters[key]) ? filters[key] : [];
-    const spreadValues = selected("spread");
+    const defs = incentiveFilterDefs();
     const entries = (incentiveState.entries || []).filter((entry) => {
       if (keyword) {
         const text = [entry.name, entry.barcode, entry.manufacturer]
@@ -7618,21 +7794,7 @@
           return false;
         }
       }
-      for (const key of ["manufacturer", "price_class", "price_subclass"]) {
-        const values = selected(key);
-        if (values.length && !values.includes(entry[key])) {
-          return false;
-        }
-      }
-      if (
-        spreadValues.length &&
-        !spreadValues.some((value) =>
-          value === "positive" ? Number(entry.spread_points || 0) > 0 : false
-        )
-      ) {
-        return false;
-      }
-      return true;
+      return entryMatchesFilters(entry, filters, defs, "incentive");
     });
     incentiveState.filtered = sortPointEntries(entries, incentiveState.sort);
   }
@@ -7653,7 +7815,7 @@
     els.incentiveHeadRow.replaceChildren();
 
     const headCheck = document.createElement("th");
-    headCheck.className = "points-check";
+    headCheck.className = "select-col";
     const headCheckbox = document.createElement("input");
     headCheckbox.type = "checkbox";
     headCheckbox.disabled = incentiveState.readOnly;
@@ -7679,82 +7841,7 @@
     headCheck.append(headCheckbox);
     els.incentiveHeadRow.append(headCheck);
 
-    const columns = [
-      { label: "序号", className: "points-num", sort: "seq" },
-      { label: "商品名称", sort: "name" },
-      { label: "生产厂商", sort: "manufacturer", filter: "manufacturer" },
-      { label: "价类", sort: "price_class", filter: "price_class" },
-      { label: "价类细分", sort: "price_subclass", filter: "price_subclass" },
-      { label: "批发价", className: "points-num", sort: "wholesale_price" },
-      {
-        label: "顺价积分",
-        className: "points-num",
-        sort: "spread_points",
-        filter: "spread",
-      },
-      { label: "测算积分", className: "points-num", sort: "estimated_points" },
-      { label: "上期积分", className: "points-num", sort: "previous_points" },
-      { label: "本期积分", className: "points-num", sort: "current_points" },
-      { label: "优先级", className: "points-priority", sort: "priority" },
-      { label: "是否启用", className: "points-flag" },
-      { label: "是否人工赋分", className: "points-flag" },
-    ];
-    for (const column of columns) {
-      const th = document.createElement("th");
-      if (column.className) {
-        th.className = column.className;
-      }
-      const label = document.createElement("span");
-      label.className = "th-label";
-      label.textContent = column.label;
-      th.append(label);
-      if (column.sort || column.filter) {
-        const tools = document.createElement("span");
-        tools.className = "th-tools";
-        if (column.sort) {
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = "sort-btn";
-          const active = incentiveState.sort.field === column.sort;
-          button.textContent = active
-            ? incentiveState.sort.order === "asc"
-              ? "▲"
-              : "▼"
-            : "⇅";
-          button.title = "点击切换排序";
-          if (active) {
-            th.classList.add("is-sorted");
-          }
-          button.addEventListener("click", () =>
-            changeIncentiveSort(column.sort)
-          );
-          tools.append(button);
-        }
-        if (column.filter) {
-          const values = incentiveState.filters[column.filter] || [];
-          const button = document.createElement("button");
-          button.type = "button";
-          button.className = `filter-btn${values.length ? " is-filtered" : ""}`;
-          button.title = "筛选";
-          button.innerHTML = `
-            <svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true">
-              <path d="M4 5h16l-6.2 7.3V19l-3.6-1.8v-4.9L4 5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
-            </svg>`;
-          if (values.length) {
-            const badge = document.createElement("span");
-            badge.className = "filter-count";
-            badge.textContent = String(values.length);
-            button.append(badge);
-          }
-          button.addEventListener("click", () =>
-            openFilterPopover(column.filter, button, "incentive")
-          );
-          tools.append(button);
-        }
-        th.append(tools);
-      }
-      els.incentiveHeadRow.append(th);
-    }
+    buildPointsHeader(els.incentiveHeadRow, INCENTIVE_COLUMNS, "incentive");
 
     els.incentiveBody.replaceChildren();
 
@@ -7784,7 +7871,7 @@
     tr.classList.toggle("is-disabled", !entry.is_enabled);
 
     const checkCell = document.createElement("td");
-    checkCell.className = "points-check";
+    checkCell.className = "select-col";
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.checked = incentiveState.selection.has(entry.item_id);
@@ -8639,20 +8726,26 @@
       filterState.temp.clear();
       renderFilterPopoverOptions();
     });
-    els.filterPopoverSearch.addEventListener("input", () =>
-      renderFilterPopoverOptions()
-    );
+    els.filterPopoverSearch.addEventListener("input", () => {
+      if (filterState.context !== "table") {
+        renderFilterPopoverOptions();
+        return;
+      }
+      clearTimeout(filterSearchTimer);
+      filterSearchTimer = setTimeout(refreshFilterOptions, 180);
+    });
     document.addEventListener("click", (event) => {
       if (
         filterState.open &&
         !els.filterPopover.contains(event.target) &&
-        !event.target.closest(".filter-btn")
+        !event.target.closest(".th-label-btn")
       ) {
         closeFilterPopover();
       }
     });
 
     els.cycleCancel.addEventListener("click", closeCycleModal);
+    els.cycleDelete.addEventListener("click", deleteEditingCycle);
     els.cycleOverlay.addEventListener("click", (event) => {
       if (event.target === els.cycleOverlay) {
         closeCycleModal();
@@ -8744,13 +8837,7 @@
     });
 
     els.pointsResetFilters.addEventListener("click", () => {
-      pointsState.filters = {
-        search: "",
-        manufacturer: [],
-        price_class: [],
-        price_subclass: [],
-        spread: [],
-      };
+      pointsState.filters = defaultColumnFilters(pointsFilterDefs());
       pointsState.sort = { field: "manual", order: "asc" };
       pointsState.selection.clear();
       pointsState.page = 1;
@@ -8866,13 +8953,7 @@
     });
 
     els.incentiveResetFilters.addEventListener("click", () => {
-      incentiveState.filters = {
-        search: "",
-        manufacturer: [],
-        price_class: [],
-        price_subclass: [],
-        spread: [],
-      };
+      incentiveState.filters = defaultColumnFilters(incentiveFilterDefs());
       incentiveState.sort = { field: "manual", order: "asc" };
       incentiveState.selection.clear();
       incentiveState.page = 1;

@@ -7,6 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from .filtering import apply_filters
 from .inventory_cleaner import InventoryCleanResult
 from .storage import (
     DEFAULT_DB_PATH,
@@ -202,6 +203,7 @@ class InventoryStorage:
         *,
         search: str = "",
         status: str = "all",
+        filters: dict[str, Any] | None = None,
         sort: str = "row_no",
         order: str = "asc",
         page: int = 1,
@@ -231,7 +233,11 @@ class InventoryStorage:
         )
 
         keyword = search.strip().lower()
-        statuses = _values(status)
+        extra = dict(filters or {})
+        statuses = _values(extra.get("status", status))
+        remaining = {
+            key: value for key, value in extra.items() if key != "status"
+        }
         filtered: list[dict[str, Any]] = []
         for item in items:
             if keyword and (
@@ -250,6 +256,8 @@ class InventoryStorage:
                 if not matched:
                     continue
             filtered.append(item)
+
+        filtered = apply_filters(filtered, remaining, kind="inventory")
 
         field = sort if sort in _SORTABLE else "row_no"
         filtered = _sort_items(filtered, field, order)

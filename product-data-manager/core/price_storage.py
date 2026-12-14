@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterator
 
+from .filtering import apply_filters
 from .price_cleaner import PriceCleanResult
 from .storage import (
     DEFAULT_DB_PATH,
@@ -302,6 +303,7 @@ class PriceStorage:
         price_class: str = "",
         relation: str = "",
         status: str = "all",
+        filters: dict[str, Any] | None = None,
         sort: str = "row_no",
         order: str = "asc",
         page: int = 1,
@@ -325,10 +327,16 @@ class PriceStorage:
         items = self._enrich(records)
 
         keyword = search.strip().lower()
-        manufacturers = _values(manufacturer)
-        price_classes = _values(price_class)
-        relations = _values(relation)
-        statuses = _values(status)
+        extra = dict(filters or {})
+        manufacturers = _values(extra.get("manufacturer", manufacturer))
+        price_classes = _values(extra.get("price_class", price_class))
+        relations = _values(extra.get("relation", relation))
+        statuses = _values(extra.get("status", status))
+        remaining = {
+            key: value
+            for key, value in extra.items()
+            if key not in {"manufacturer", "price_class", "relation", "status"}
+        }
         filtered: list[dict[str, Any]] = []
         for item in items:
             if keyword and not (
@@ -356,6 +364,8 @@ class PriceStorage:
                 if not matched:
                     continue
             filtered.append(item)
+
+        filtered = apply_filters(filtered, remaining, kind="price")
 
         field = sort if sort in _SORTABLE else "row_no"
         filtered = _sort_items(filtered, field, order)
