@@ -116,7 +116,7 @@ class IncentivePointStorageTests(unittest.TestCase):
 
         self.assertTrue(detail["has_version"])
         self.assertTrue(detail["editable"])
-        self.assertEqual(len(detail["entries"]), 3)
+        self.assertEqual(len(detail["entries"]), 4)
         entries = {entry["name"]: entry for entry in detail["entries"]}
 
         self.assertEqual(entries["利群"]["spread_points"], 482)
@@ -127,6 +127,9 @@ class IncentivePointStorageTests(unittest.TestCase):
         self.assertEqual(entries["小额"]["spread_points"], 0)
         self.assertEqual(entries["小额"]["estimated_points"], 0)
         self.assertEqual(entries["小额"]["price_class"], "二类烟")
+        self.assertEqual(entries["持平"]["spread_points"], 0)
+        self.assertEqual(entries["持平"]["estimated_points"], 0)
+        self.assertEqual(entries["持平"]["price_class"], "三类烟")
 
         for entry in detail["entries"]:
             self.assertFalse(entry["is_enabled"])
