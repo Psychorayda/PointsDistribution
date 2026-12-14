@@ -1476,6 +1476,7 @@
     tab: "nurture",
     cycleId: null,
     weekCycles: [],
+    showAll: false,
   };
 
   const incentiveState = {
@@ -1492,6 +1493,19 @@
     readOnly: true,
     dirty: false,
     saving: false,
+    showAll: false,
+  };
+
+  const formulaState = {
+    loaded: false,
+    saving: false,
+    schemes: [],
+    activeId: null,
+    selectedId: null,
+    draft: null,
+    history: [],
+    metadata: null,
+    error: "",
   };
 
   let viewSeq = 0;
@@ -1633,6 +1647,23 @@
     pointRangeError: $("pointRangeError"),
     pointRangeHistory: $("pointRangeHistory"),
     pointRangeHistoryCount: $("pointRangeHistoryCount"),
+    pointFormulaPane: $("pointFormulaPane"),
+    formulaNew: $("formulaNew"),
+    formulaDuplicate: $("formulaDuplicate"),
+    formulaActivate: $("formulaActivate"),
+    formulaDelete: $("formulaDelete"),
+    formulaSave: $("formulaSave"),
+    formulaCurrent: $("formulaCurrent"),
+    formulaStatus: $("formulaStatus"),
+    formulaSchemeList: $("formulaSchemeList"),
+    formulaName: $("formulaName"),
+    formulaRevision: $("formulaRevision"),
+    formulaMarginRate: $("formulaMarginRate"),
+    formulaConsumptionRate: $("formulaConsumptionRate"),
+    formulaSections: $("formulaSections"),
+    formulaError: $("formulaError"),
+    formulaHistory: $("formulaHistory"),
+    formulaHistoryCount: $("formulaHistoryCount"),
     loadingOverlay: $("loadingOverlay"),
     drawerOverlay: $("drawerOverlay"),
     drawerTitle: $("drawerTitle"),
@@ -1663,6 +1694,7 @@
     pointsView: $("pointsView"),
     pointsSummary: $("pointsSummary"),
     pointsSearch: $("pointsSearch"),
+    pointsShowAll: $("pointsShowAll"),
     pointsResetFilters: $("pointsResetFilters"),
     pointsSave: $("pointsSave"),
     pointsBatchBar: $("pointsBatchBar"),
@@ -1696,6 +1728,7 @@
     incentivePointsPane: $("incentivePointsPane"),
     incentiveSummary: $("incentiveSummary"),
     incentiveSearch: $("incentiveSearch"),
+    incentiveShowAll: $("incentiveShowAll"),
     incentiveResetFilters: $("incentiveResetFilters"),
     incentiveRetry: $("incentiveRetry"),
     incentiveSave: $("incentiveSave"),
@@ -4088,6 +4121,15 @@
       sort: "wholesale_price",
     },
     {
+      key: "spread",
+      label: "顺价价差",
+      className: "points-num",
+      sort: "spread",
+      filterKey: "spread",
+      filterKind: "static",
+      filterOptions: SPREAD_FILTER_OPTIONS,
+    },
+    {
       key: "spread_points",
       label: "顺价积分",
       className: "points-num",
@@ -5651,20 +5693,42 @@
   }
 
   function settingsHasUnsavedChanges() {
-    if (
-      !settingsState.active ||
-      !settingsState.loaded ||
-      !settingsState.current
-    ) {
+    if (!settingsState.active) {
       return false;
     }
-    return !sameBoundaries(
-      settingsState.draft,
-      settingsState.current.boundaries
-    );
+    const pointRangeDirty =
+      Boolean(settingsState.loaded && settingsState.current) &&
+      !sameBoundaries(
+        settingsState.draft,
+        settingsState.current.boundaries
+      );
+    return pointRangeDirty || formulaIsDirty();
   }
 
   function switchSettingsSection(section) {
+    if (
+      settingsState.section === "point-formula" &&
+      section !== "point-formula" &&
+      formulaIsDirty()
+    ) {
+      const selected = formulaState.schemes.find(
+        (scheme) => scheme.id === formulaState.selectedId
+      );
+      openConfirm({
+        title: "放弃未保存的公式修改？",
+        text: "切换设置分类将丢失当前积分公式的未保存修改。",
+        confirmLabel: "放弃修改",
+        danger: true,
+        action: () => {
+          if (selected) {
+            formulaState.draft = cloneFormulaScheme(selected);
+            formulaState.baseline = formulaComparable(formulaState.draft);
+          }
+          switchSettingsSection(section);
+        },
+      });
+      return;
+    }
     settingsState.section = section;
     for (const button of els.settingsNavItems) {
       const active = button.dataset.settingsSection === section;
@@ -5677,10 +5741,20 @@
     }
     els.calendarPane.classList.toggle("hidden", section !== "calendar");
     els.pointRangePane.classList.toggle("hidden", section !== "point-range");
+    els.pointFormulaPane.classList.toggle(
+      "hidden",
+      section !== "point-formula"
+    );
     if (section === "calendar") {
       els.versionMeta.textContent =
         "访销日历 · 提前设定月度/周度周期 · 版本中心只负责浏览与跳转";
       loadCalendar();
+    } else if (section === "point-formula") {
+      els.versionMeta.textContent =
+        "积分公式配置 · 保存后仅影响后续新生成的积分版本 · 历史版本保持原公式";
+      if (!formulaState.loaded) {
+        loadPointFormulas();
+      }
     } else {
       els.versionMeta.textContent =
         "积分区间配置 · 按当前可用积分划分 · 本期仅保存方案，不影响客户数据";
@@ -5922,6 +5996,16 @@
     }
     settingsState.active = false;
 
+    if (formulaState.draft) {
+      const selected = formulaState.schemes.find(
+        (scheme) => scheme.id === formulaState.selectedId
+      );
+      if (selected) {
+        formulaState.draft = cloneFormulaScheme(selected);
+        formulaState.baseline = formulaComparable(formulaState.draft);
+      }
+    }
+
     els.settingsView.classList.add("hidden");
     const isPoints = state.module === "points";
     const isCenter = state.module === "center";
@@ -6088,6 +6172,718 @@
     renderPointRangeTable();
     updatePointRangeState();
     toast(`已新增分界点 ${value}，保存后生效`, "success", 3000);
+  }
+
+  // ---------- point formulas ----------
+
+  const FORMULA_FIELD_KEYS = [
+    "nurture_loss_formula",
+    "nurture_base_formula",
+    "nurture_estimated_manual_formula",
+    "nurture_estimated_class_formula",
+    "incentive_spread_formula",
+    "incentive_estimated_formula",
+  ];
+
+  const FORMULA_ROUNDING_KEYS = FORMULA_FIELD_KEYS.map((key) =>
+    key.replace(/_formula$/, "_rounding")
+  );
+
+  const FORMULA_GROUPS = [
+    {
+      title: "培育商品积分",
+      keys: FORMULA_FIELD_KEYS.slice(0, 4),
+    },
+    {
+      title: "激励商品积分",
+      keys: FORMULA_FIELD_KEYS.slice(4),
+    },
+  ];
+
+  const FORMULA_OPERATORS = [
+    { label: "+", token: " + " },
+    { label: "−", token: " - " },
+    { label: "×", token: " * " },
+    { label: "÷", token: " / " },
+    { label: "(", token: "(" },
+    { label: ")", token: ")" },
+  ];
+
+  function formulaSchemePayload(draft) {
+    const payload = {
+      name: String(draft.name || "").trim(),
+      margin_rate: Number(draft.margin_rate || 0),
+      consumption_rate: Number(draft.consumption_rate || 0),
+    };
+    for (const key of FORMULA_FIELD_KEYS) {
+      payload[key] = String(draft[key] || "").trim();
+    }
+    for (const key of FORMULA_ROUNDING_KEYS) {
+      payload[key] = String(draft[key] || "").trim();
+    }
+    return payload;
+  }
+
+  function cloneFormulaScheme(scheme) {
+    const data = {
+      id: scheme?.id ?? null,
+      name: scheme?.name || "",
+      margin_rate: Number(scheme?.margin_rate || 0),
+      consumption_rate: Number(scheme?.consumption_rate || 0),
+      revision: Number(scheme?.revision || 1),
+    };
+    for (const key of FORMULA_FIELD_KEYS) {
+      data[key] = String(scheme?.[key] || "");
+    }
+    for (const key of FORMULA_ROUNDING_KEYS) {
+      data[key] = String(scheme?.[key] || "");
+    }
+    return data;
+  }
+
+  function formulaComparable(draft) {
+    if (!draft) {
+      return "";
+    }
+    return JSON.stringify(formulaSchemePayload(draft));
+  }
+
+  function formulaIsDirty() {
+    return Boolean(
+      formulaState.draft &&
+        formulaState.baseline &&
+        formulaComparable(formulaState.draft) !== formulaState.baseline
+    );
+  }
+
+  function activeFormulaScheme() {
+    return (
+      formulaState.schemes.find((scheme) => scheme.id === formulaState.activeId) ||
+      null
+    );
+  }
+
+  function formulaValidationError() {
+    const draft = formulaState.draft;
+    if (!draft) {
+      return "方案尚未加载";
+    }
+    if (!String(draft.name || "").trim()) {
+      return "方案名称不能为空";
+    }
+    const margin = Number(draft.margin_rate);
+    const consumption = Number(draft.consumption_rate);
+    if (!Number.isFinite(margin) || margin < 0) {
+      return "盈利率必须为非负数字";
+    }
+    if (!Number.isFinite(consumption) || consumption < 0) {
+      return "消耗率必须为非负数字";
+    }
+    for (const key of FORMULA_FIELD_KEYS) {
+      if (!String(draft[key] || "").trim()) {
+        const label =
+          formulaState.metadata?.formula_fields?.find(
+            (field) => field.key === key
+          )?.label || key;
+        return `${label}公式不能为空`;
+      }
+    }
+    return "";
+  }
+
+  function updateFormulaState() {
+    const dirty = formulaIsDirty();
+    const error = formulaValidationError();
+    formulaState.error = error === "方案尚未加载" ? "" : error;
+
+    els.formulaError.textContent = formulaState.error;
+    els.formulaError.classList.toggle("hidden", !formulaState.error);
+
+    const canSave = Boolean(
+      formulaState.loaded &&
+        formulaState.draft &&
+        dirty &&
+        !error &&
+        !formulaState.saving
+    );
+    els.formulaSave.disabled = !canSave;
+    els.formulaNew.disabled = formulaState.saving;
+    els.formulaDuplicate.disabled = formulaState.saving || !formulaState.draft;
+    els.formulaActivate.disabled =
+      formulaState.saving ||
+      !formulaState.selectedId ||
+      formulaState.selectedId === formulaState.activeId;
+    els.formulaDelete.disabled =
+      formulaState.saving ||
+      !formulaState.selectedId ||
+      formulaState.selectedId === formulaState.activeId ||
+      formulaState.schemes.length <= 1;
+
+    if (!formulaState.loaded || !formulaState.draft) {
+      els.formulaStatus.textContent = "方案尚未加载";
+      els.formulaStatus.classList.remove("is-dirty");
+      return;
+    }
+    if (error) {
+      els.formulaStatus.textContent = "存在校验错误";
+      els.formulaStatus.classList.remove("is-dirty");
+    } else if (!dirty) {
+      els.formulaStatus.textContent = "与当前版本一致";
+      els.formulaStatus.classList.remove("is-dirty");
+    } else {
+      els.formulaStatus.textContent = "有未保存的修改";
+      els.formulaStatus.classList.add("is-dirty");
+    }
+  }
+
+  function renderFormulaSchemeList() {
+    els.formulaSchemeList.replaceChildren();
+    if (!formulaState.schemes.length) {
+      const empty = document.createElement("div");
+      empty.className = "settings-history-meta";
+      empty.textContent = "暂无方案";
+      els.formulaSchemeList.append(empty);
+      return;
+    }
+
+    for (const scheme of formulaState.schemes) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "formula-scheme-item";
+      if (scheme.id === formulaState.selectedId) {
+        button.classList.add("is-selected");
+      }
+
+      const name = document.createElement("span");
+      name.className = "formula-scheme-item-name";
+      name.append(document.createTextNode(scheme.name));
+      if (scheme.id === formulaState.activeId) {
+        const chip = document.createElement("span");
+        chip.className = "mini-chip";
+        chip.textContent = "启用中";
+        name.append(chip);
+      }
+
+      const meta = document.createElement("span");
+      meta.className = "formula-scheme-item-meta";
+      meta.textContent =
+        `第 ${scheme.revision} 版 · 盈利率 ` +
+        `${formatRatePercent(scheme.margin_rate)} · 消耗率 ` +
+        `${formatRatePercent(scheme.consumption_rate)}`;
+
+      button.append(name, meta);
+      button.addEventListener("click", () => selectFormulaScheme(scheme.id));
+      els.formulaSchemeList.append(button);
+    }
+  }
+
+  function formatRatePercent(value) {
+    const number = Number(value);
+    if (!Number.isFinite(number)) {
+      return "—";
+    }
+    return `${(number * 100).toFixed(2).replace(/\.?0+$/, "")}%`;
+  }
+
+  function insertFormulaToken(input, token) {
+    const value = input.value;
+    const start = input.selectionStart ?? value.length;
+    const end = input.selectionEnd ?? start;
+    input.value = value.slice(0, start) + token + value.slice(end);
+    const position = start + token.length;
+    input.setSelectionRange(position, position);
+    input.focus();
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+
+  function formulaTokenButton(label, token, className = "") {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `formula-token${className ? ` ${className}` : ""}`;
+    button.textContent = label;
+    button.title = `插入 ${token.trim() || token}`;
+    return button;
+  }
+
+  function renderFormulaSections() {
+    els.formulaSections.replaceChildren();
+    const draft = formulaState.draft;
+    if (!draft) {
+      return;
+    }
+    const fields = formulaState.metadata?.formula_fields || [];
+    const fieldByKey = new Map(fields.map((field) => [field.key, field]));
+    const variables = formulaState.metadata?.variables || [];
+    const functions = formulaState.metadata?.functions || [];
+    const roundings = formulaState.metadata?.rounding_modes || [];
+
+    for (const group of FORMULA_GROUPS) {
+      const section = document.createElement("section");
+      section.className = "formula-section";
+      const title = document.createElement("h3");
+      title.className = "formula-section-title";
+      title.textContent = group.title;
+      section.append(title);
+
+      for (const key of group.keys) {
+        const field = fieldByKey.get(key) || { key, label: key };
+        const roundingKey = key.replace(/_formula$/, "_rounding");
+        const row = document.createElement("div");
+        row.className = "formula-row";
+
+        const head = document.createElement("div");
+        head.className = "formula-row-head";
+        const label = document.createElement("span");
+        label.className = "formula-label";
+        label.textContent = field.label || key;
+        const rounding = document.createElement("select");
+        rounding.className = "formula-rounding";
+        rounding.setAttribute("aria-label", `${field.label || key}取整方式`);
+        for (const option of roundings) {
+          rounding.append(new Option(option.label, option.value));
+        }
+        rounding.value = draft[roundingKey] || "half_up";
+        rounding.addEventListener("change", () => {
+          formulaState.draft[roundingKey] = rounding.value;
+          updateFormulaState();
+        });
+        head.append(label, rounding);
+        row.append(head);
+
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "formula-input";
+        input.value = draft[key] || "";
+        input.setAttribute("aria-label", `${field.label || key}公式`);
+        input.addEventListener("input", () => {
+          formulaState.draft[key] = input.value;
+          updateFormulaState();
+        });
+        row.append(input);
+
+        const tokens = document.createElement("div");
+        tokens.className = "formula-tokens";
+
+        const variableGroup = document.createElement("div");
+        variableGroup.className = "formula-token-group";
+        variableGroup.append(document.createTextNode("字段"));
+        const allowed = Array.isArray(field.variables)
+          ? new Set(field.variables)
+          : null;
+        const formulaVariables = allowed
+          ? variables.filter((variable) => allowed.has(variable.name))
+          : variables;
+        for (const variable of formulaVariables) {
+          const button = formulaTokenButton(variable.label, variable.name);
+          button.addEventListener("click", () =>
+            insertFormulaToken(input, variable.name)
+          );
+          variableGroup.append(button);
+        }
+        tokens.append(variableGroup);
+
+        const operatorGroup = document.createElement("div");
+        operatorGroup.className = "formula-token-group";
+        operatorGroup.append(document.createTextNode("运算"));
+        for (const operator of FORMULA_OPERATORS) {
+          const button = formulaTokenButton(
+            operator.label,
+            operator.token,
+            "is-operator"
+          );
+          button.addEventListener("click", () =>
+            insertFormulaToken(input, operator.token)
+          );
+          operatorGroup.append(button);
+        }
+        tokens.append(operatorGroup);
+
+        const functionGroup = document.createElement("div");
+        functionGroup.className = "formula-token-group";
+        functionGroup.append(document.createTextNode("函数"));
+        for (const fn of functions) {
+          const button = formulaTokenButton(fn.label, fn.template);
+          button.addEventListener("click", () =>
+            insertFormulaToken(input, fn.template)
+          );
+          functionGroup.append(button);
+        }
+        for (const value of ["0", "1", "100"]) {
+          const button = formulaTokenButton(value, value, "is-operator");
+          button.addEventListener("click", () =>
+            insertFormulaToken(input, value)
+          );
+          functionGroup.append(button);
+        }
+        tokens.append(functionGroup);
+        row.append(tokens);
+        section.append(row);
+      }
+      els.formulaSections.append(section);
+    }
+  }
+
+  function renderFormulaHistory() {
+    const history = formulaState.history || [];
+    els.formulaHistoryCount.textContent = String(history.length);
+    els.formulaHistory.replaceChildren();
+    if (!history.length) {
+      const empty = document.createElement("div");
+      empty.className = "settings-history-meta";
+      empty.textContent = "暂无方案版本";
+      els.formulaHistory.append(empty);
+      return;
+    }
+
+    for (const item of history) {
+      const element = document.createElement("div");
+      element.className = "settings-history-item";
+      if (
+        formulaState.draft &&
+        item.revision === formulaState.draft.revision
+      ) {
+        element.classList.add("active");
+      }
+      const date = document.createElement("div");
+      date.className = "settings-history-date";
+      date.append(
+        document.createTextNode(`第 ${item.revision} 版`),
+        document.createTextNode(` · ${item.created_at || "—"}`)
+      );
+      if (formulaState.draft && item.revision === formulaState.draft.revision) {
+        const chip = document.createElement("span");
+        chip.className = "mini-chip";
+        chip.textContent = "当前编辑";
+        date.append(chip);
+      }
+      const meta = document.createElement("div");
+      meta.className = "settings-history-meta";
+      meta.textContent =
+        `${item.name} · 盈利率 ${formatRatePercent(item.margin_rate)} · ` +
+        `消耗率 ${formatRatePercent(item.consumption_rate)}`;
+      element.append(date, meta);
+      els.formulaHistory.append(element);
+    }
+  }
+
+  function renderFormulaMeta() {
+    const active = activeFormulaScheme();
+    els.formulaCurrent.textContent = active
+      ? `当前启用：${active.name} · 第 ${active.revision} 版`
+      : "当前启用：—";
+    if (formulaState.draft) {
+      els.formulaName.value = formulaState.draft.name || "";
+      els.formulaMarginRate.value = String(
+        Number((Number(formulaState.draft.margin_rate) * 100).toFixed(4))
+      );
+      els.formulaConsumptionRate.value = String(
+        Number((Number(formulaState.draft.consumption_rate) * 100).toFixed(4))
+      );
+      els.formulaRevision.textContent = active &&
+        active.id === formulaState.selectedId
+        ? `第 ${formulaState.draft.revision} 版 · 启用中`
+        : `第 ${formulaState.draft.revision} 版`;
+    } else {
+      els.formulaName.value = "";
+      els.formulaMarginRate.value = "";
+      els.formulaConsumptionRate.value = "";
+      els.formulaRevision.textContent = "";
+    }
+    renderFormulaSchemeList();
+    renderFormulaHistory();
+    updateFormulaState();
+  }
+
+  function renderFormulaEditor() {
+    renderFormulaSections();
+    renderFormulaMeta();
+  }
+
+  async function selectFormulaScheme(schemeId, options = {}) {
+    if (!schemeId || formulaState.saving) {
+      return;
+    }
+    if (!options.force && schemeId === formulaState.selectedId) {
+      return;
+    }
+    if (!options.force && formulaIsDirty()) {
+      openConfirm({
+        title: "放弃未保存的公式修改？",
+        text: "切换方案将丢失当前未保存的修改。",
+        confirmLabel: "放弃修改",
+        danger: true,
+        action: () => selectFormulaScheme(schemeId, { force: true }),
+      });
+      return;
+    }
+    try {
+      const data = await api(`/api/settings/point-formulas/${schemeId}`);
+      formulaState.selectedId = schemeId;
+      formulaState.draft = cloneFormulaScheme(data.scheme);
+      formulaState.history = data.history || [];
+      formulaState.metadata = data.metadata || formulaState.metadata;
+      formulaState.baseline = formulaComparable(formulaState.draft);
+      formulaState.error = "";
+      renderFormulaEditor();
+    } catch (error) {
+      toast(`无法读取积分公式方案：${error.message}`, "error", 6000);
+    }
+  }
+
+  async function loadPointFormulas(selectId = null) {
+    formulaState.loaded = false;
+    setLoading(true);
+    try {
+      const data = await api("/api/settings/point-formulas");
+      formulaState.schemes = data.schemes || [];
+      formulaState.activeId = data.active_id ?? null;
+      formulaState.metadata = data.metadata || formulaState.metadata;
+      formulaState.loaded = true;
+
+      let target = selectId || formulaState.selectedId;
+      if (!formulaState.schemes.some((scheme) => scheme.id === target)) {
+        target =
+          formulaState.activeId ||
+          formulaState.schemes[0]?.id ||
+          null;
+      }
+      if (target) {
+        await selectFormulaScheme(target, { force: true });
+      } else {
+        formulaState.draft = null;
+        renderFormulaMeta();
+      }
+    } catch (error) {
+      toast(`无法读取积分公式方案：${error.message}`, "error", 6000);
+      formulaState.schemes = [];
+      formulaState.activeId = null;
+      formulaState.draft = null;
+      renderFormulaMeta();
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function uniqueFormulaName(base) {
+    const names = new Set(formulaState.schemes.map((scheme) => scheme.name));
+    const stem = base || "新方案";
+    if (!names.has(stem)) {
+      return stem;
+    }
+    let index = 2;
+    while (names.has(`${stem} ${index}`)) {
+      index += 1;
+    }
+    return `${stem} ${index}`;
+  }
+
+  function defaultFormulaDraft(name) {
+    const draft = {
+      name,
+      margin_rate: 0.025,
+      consumption_rate: 1.05,
+    };
+    for (const field of formulaState.metadata?.formula_fields || []) {
+      draft[field.key] = field.default;
+      draft[field.rounding_key] = field.default_rounding;
+    }
+    return draft;
+  }
+
+  async function createFormulaScheme(force = false) {
+    if (formulaState.saving) {
+      return;
+    }
+    if (!force && formulaIsDirty()) {
+      openConfirm({
+        title: "新建方案将放弃当前修改？",
+        text: "当前方案有未保存的修改，新建方案不会保存这些修改。",
+        confirmLabel: "继续新建",
+        danger: true,
+        action: () => createFormulaScheme(true),
+      });
+      return;
+    }
+    formulaState.saving = true;
+    updateFormulaState();
+    try {
+      const payload = defaultFormulaDraft(uniqueFormulaName("新方案"));
+      const data = await api("/api/settings/point-formulas", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      toast(`已新建方案「${data.scheme.name}」`, "success", 3200);
+      await loadPointFormulas(data.scheme.id);
+    } catch (error) {
+      toast(`新建方案失败：${error.message}`, "error", 6000);
+    } finally {
+      formulaState.saving = false;
+      updateFormulaState();
+    }
+  }
+
+  async function duplicateFormulaScheme() {
+    if (formulaState.saving || !formulaState.draft) {
+      return;
+    }
+    formulaState.saving = true;
+    updateFormulaState();
+    try {
+      const payload = formulaSchemePayload(formulaState.draft);
+      payload.name = uniqueFormulaName(`${formulaState.draft.name} 副本`);
+      const data = await api("/api/settings/point-formulas", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      toast(`已复制为「${data.scheme.name}」`, "success", 3200);
+      await loadPointFormulas(data.scheme.id);
+    } catch (error) {
+      toast(`复制方案失败：${error.message}`, "error", 6000);
+    } finally {
+      formulaState.saving = false;
+      updateFormulaState();
+    }
+  }
+
+  async function saveFormulaScheme() {
+    if (
+      formulaState.saving ||
+      !formulaState.draft ||
+      !formulaState.selectedId
+    ) {
+      return;
+    }
+    const error = formulaValidationError();
+    if (error) {
+      toast(error, "error", 4200);
+      return;
+    }
+    formulaState.saving = true;
+    updateFormulaState();
+    setLoading(true);
+    try {
+      const payload = formulaSchemePayload(formulaState.draft);
+      payload.base_revision = formulaState.draft.revision;
+      const data = await api(
+        `/api/settings/point-formulas/${formulaState.selectedId}`,
+        {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        }
+      );
+      formulaState.schemes = data.schemes || formulaState.schemes;
+      formulaState.activeId =
+        formulaState.schemes.find((scheme) => scheme.is_active)?.id ??
+        formulaState.activeId;
+      formulaState.draft = cloneFormulaScheme(data.scheme);
+      formulaState.history = data.history || [];
+      formulaState.baseline = formulaComparable(formulaState.draft);
+      renderFormulaEditor();
+      toast(
+        `公式方案已保存为第 ${data.scheme.revision} 版，新生成的积分版本生效`,
+        "success",
+        4800
+      );
+    } catch (error) {
+      toast(`保存公式方案失败：${error.message}`, "error", 6000);
+      if (error.message.includes("刷新")) {
+        await loadPointFormulas(formulaState.selectedId);
+      }
+    } finally {
+      formulaState.saving = false;
+      setLoading(false);
+      updateFormulaState();
+    }
+  }
+
+  function askActivateFormulaScheme() {
+    if (
+      formulaState.saving ||
+      !formulaState.selectedId ||
+      formulaState.selectedId === formulaState.activeId
+    ) {
+      return;
+    }
+    const draft = formulaState.draft;
+    openConfirm({
+      title: "启用积分公式方案",
+      text:
+        `启用「${draft?.name || "当前方案"}」后，之后新生成的培育、激励积分版本` +
+        "将使用该方案；已有版本保持原公式不变。当前未保存的修改不会保存。",
+      confirmLabel: "确认启用",
+      danger: false,
+      action: activateFormulaScheme,
+    });
+  }
+
+  async function activateFormulaScheme() {
+    if (!formulaState.selectedId || formulaState.saving) {
+      return;
+    }
+    formulaState.saving = true;
+    updateFormulaState();
+    setLoading(true);
+    try {
+      await api(
+        `/api/settings/point-formulas/${formulaState.selectedId}/activate`,
+        { method: "POST" }
+      );
+      toast("积分公式方案已启用", "success", 3600);
+      await loadPointFormulas(formulaState.selectedId);
+    } catch (error) {
+      toast(`启用方案失败：${error.message}`, "error", 6000);
+    } finally {
+      formulaState.saving = false;
+      setLoading(false);
+      updateFormulaState();
+    }
+  }
+
+  function askDeleteFormulaScheme() {
+    if (
+      formulaState.saving ||
+      !formulaState.selectedId ||
+      formulaState.selectedId === formulaState.activeId
+    ) {
+      return;
+    }
+    const scheme = formulaState.schemes.find(
+      (item) => item.id === formulaState.selectedId
+    );
+    openConfirm({
+      title: "删除积分公式方案",
+      text: `将删除方案「${scheme?.name || "当前方案"}」及其历史版本，删除后无法恢复。`,
+      confirmLabel: "确认删除",
+      danger: true,
+      action: deleteFormulaScheme,
+    });
+  }
+
+  async function deleteFormulaScheme() {
+    if (!formulaState.selectedId || formulaState.saving) {
+      return;
+    }
+    formulaState.saving = true;
+    updateFormulaState();
+    setLoading(true);
+    try {
+      await api(
+        `/api/settings/point-formulas/${formulaState.selectedId}`,
+        { method: "DELETE" }
+      );
+      toast("积分公式方案已删除", "success", 3200);
+      formulaState.selectedId = null;
+      await loadPointFormulas();
+    } catch (error) {
+      toast(`删除方案失败：${error.message}`, "error", 6000);
+    } finally {
+      formulaState.saving = false;
+      setLoading(false);
+      updateFormulaState();
+    }
   }
 
   // ---------- product points ----------
@@ -6267,6 +7063,7 @@
     pointsState.cycleId = null;
     pointsState.filters = defaultColumnFilters(pointsFilterDefs());
     pointsState.sort = { field: "manual", order: "asc" };
+    pointsState.showAll = false;
     incentiveState.detail = null;
     incentiveState.periods = [];
     incentiveState.period = null;
@@ -6278,6 +7075,7 @@
     incentiveState.page = 1;
     incentiveState.filters = defaultColumnFilters(incentiveFilterDefs());
     incentiveState.sort = { field: "manual", order: "asc" };
+    incentiveState.showAll = false;
 
     await loadPointsCycleOptions();
     updateModuleUI();
@@ -6536,6 +7334,7 @@
     pointsState.dirty = false;
     pointsState.selection.clear();
     pointsState.page = 1;
+    els.pointsShowAll.checked = pointsState.showAll;
 
     const versionIndex = pointsState.versions.findIndex(
       (version) => version.id === detail.version.id
@@ -6628,6 +7427,14 @@
     const keyword = String(filters.search || "").trim().toLowerCase();
     const defs = pointsFilterDefs();
     const entries = (pointsState.entries || []).filter((entry) => {
+      if (
+        !pointsState.showAll &&
+        entry.spread !== null &&
+        entry.spread !== undefined &&
+        Number(entry.spread) > 0
+      ) {
+        return false;
+      }
       if (keyword) {
         const text = [entry.name, entry.barcode, entry.manufacturer]
           .join(" ")
@@ -6830,6 +7637,7 @@
     }
 
     setPointsEmpty(false);
+    pointsState.priorityRanks = buildPriorityRankMap(pointsState.entries);
     const fragment = document.createDocumentFragment();
     for (const entry of items) {
       fragment.append(renderPointsRow(entry));
@@ -6841,6 +7649,7 @@
   function renderPointsRow(entry) {
     const tr = document.createElement("tr");
     tr.classList.toggle("is-disabled", !entry.is_enabled);
+    applyPriorityRowStyle(tr, entry, pointsState.priorityRanks || new Map());
 
     const checkCell = document.createElement("td");
     checkCell.className = "select-col";
@@ -6964,6 +7773,7 @@
       priorityInput.min = "0";
       priorityInput.step = "1";
       priorityInput.placeholder = "—";
+      priorityInput.dataset.priorityInput = "true";
       priorityInput.value =
         entry.priority === null || entry.priority === undefined
           ? ""
@@ -6986,6 +7796,9 @@
         entry.priority = value;
         pointsState.dirty = true;
         updatePointsControls();
+      });
+      priorityInput.addEventListener("blur", (event) => {
+        applyPriorityBlur("points", entry, priorityInput, event);
       });
       priorityCell.append(priorityInput);
     }
@@ -7039,6 +7852,91 @@
     return tr;
   }
 
+  function buildPriorityRankMap(entries) {
+    const values = Array.from(
+      new Set(
+        entries
+          .map((entry) => entry.priority)
+          .filter((value) => value !== null && value !== undefined)
+          .map((value) => Number(value))
+      )
+    ).sort((left, right) => left - right);
+    return new Map(values.map((value, index) => [value, index + 1]));
+  }
+
+  function applyPriorityRowStyle(tr, entry, ranks) {
+    if (entry.priority === null || entry.priority === undefined) {
+      return;
+    }
+    const rank = ranks.get(Number(entry.priority));
+    if (!rank) {
+      return;
+    }
+    const tone = ((rank - 1) % 6) + 1;
+    tr.classList.add("has-priority", `priority-rank-${tone}`);
+    tr.dataset.priorityRank = String(rank);
+  }
+
+  function applyPriorityBlur(context, entry, input, event) {
+    const st = context === "points" ? pointsState : incentiveState;
+    if (st.readOnly) {
+      return;
+    }
+    const raw = input.value.trim();
+    const related = event?.relatedTarget;
+    const movingToPriorityInput = Boolean(
+      related &&
+        related.matches?.("input[data-priority-input]") &&
+        related.closest("tbody") === input.closest("tbody")
+    );
+    if (raw === "") {
+      if (entry.priority !== null && entry.priority !== undefined) {
+        entry.priority = null;
+        st.dirty = true;
+        st.sort = { field: "manual", order: "asc" };
+        st.page = 1;
+        if (!movingToPriorityInput) {
+          if (context === "points") {
+            computePointsFiltered();
+            renderPointsTable();
+            updatePointsSummary();
+            updatePointsControls();
+          } else {
+            computeIncentiveFiltered();
+            renderIncentiveTable();
+            updateIncentiveSummary();
+            updateIncentiveControls();
+          }
+        }
+      }
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isInteger(value) || value < 0) {
+      markPointsInvalid(input, true);
+      return;
+    }
+    markPointsInvalid(input, false);
+    entry.priority = value;
+    entry.is_enabled = true;
+    st.dirty = true;
+    st.sort = { field: "manual", order: "asc" };
+    st.page = 1;
+    if (!movingToPriorityInput) {
+      if (context === "points") {
+        computePointsFiltered();
+        renderPointsTable();
+        updatePointsSummary();
+        updatePointsControls();
+      } else {
+        computeIncentiveFiltered();
+        renderIncentiveTable();
+        updateIncentiveSummary();
+        updateIncentiveControls();
+      }
+    }
+  }
+
   function dragAllowed(context) {
     const st = context === "points" ? pointsState : incentiveState;
     if (st.readOnly || st.sort.field !== "manual") {
@@ -7061,6 +7959,28 @@
     let dragging = false;
     let startY = 0;
     let targetId = null;
+    let selectGuard = null;
+
+    const beginDragGuard = () => {
+      document.body.classList.add("is-row-dragging");
+      const selection = window.getSelection?.();
+      if (selection) {
+        selection.removeAllRanges();
+      }
+      if (selectGuard) {
+        return;
+      }
+      selectGuard = (event) => event.preventDefault();
+      document.addEventListener("selectstart", selectGuard);
+    };
+
+    const endDragGuard = () => {
+      document.body.classList.remove("is-row-dragging");
+      if (selectGuard) {
+        document.removeEventListener("selectstart", selectGuard);
+        selectGuard = null;
+      }
+    };
 
     const clearTimer = () => {
       if (timer) {
@@ -7090,6 +8010,7 @@
         timer = null;
         dragging = true;
         targetId = null;
+        beginDragGuard();
         tr.classList.add("is-dragging");
         try {
           tr.setPointerCapture(event.pointerId);
@@ -7129,6 +8050,7 @@
         return;
       }
       dragging = false;
+      endDragGuard();
       tr.classList.remove("is-dragging");
       clearTarget();
       if (targetId === null || targetId === entry.item_id) {
@@ -7169,9 +8091,11 @@
     tr.addEventListener("pointercancel", () => {
       clearTimer();
       dragging = false;
+      endDragGuard();
       tr.classList.remove("is-dragging");
       clearTarget();
     });
+    tr.addEventListener("dragstart", (event) => event.preventDefault());
     tr.addEventListener("pointerleave", () => {
       if (!dragging) {
         clearTimer();
@@ -7692,6 +8616,7 @@
     incentiveState.dirty = false;
     incentiveState.selection.clear();
     incentiveState.page = 1;
+    els.incentiveShowAll.checked = incentiveState.showAll;
 
     updateIncentiveHeader();
 
@@ -7786,6 +8711,14 @@
     const keyword = String(filters.search || "").trim().toLowerCase();
     const defs = incentiveFilterDefs();
     const entries = (incentiveState.entries || []).filter((entry) => {
+      if (
+        !incentiveState.showAll &&
+        entry.spread !== null &&
+        entry.spread !== undefined &&
+        Number(entry.spread) < 0
+      ) {
+        return false;
+      }
       if (keyword) {
         const text = [entry.name, entry.barcode, entry.manufacturer]
           .join(" ")
@@ -7851,13 +8784,14 @@
         incentiveState.entries.length ? "没有匹配的商品" : "暂无可激励商品",
         incentiveState.entries.length
           ? "请调整搜索关键词或筛选条件后重试"
-          : "当前价格版本没有溢价商品"
+          : "当前价格版本没有平价或溢价商品"
       );
       renderIncentivePagination();
       return;
     }
 
     setIncentiveEmpty(false);
+    incentiveState.priorityRanks = buildPriorityRankMap(incentiveState.entries);
     const fragment = document.createDocumentFragment();
     for (const entry of items) {
       fragment.append(renderIncentiveRow(entry));
@@ -7869,6 +8803,11 @@
   function renderIncentiveRow(entry) {
     const tr = document.createElement("tr");
     tr.classList.toggle("is-disabled", !entry.is_enabled);
+    applyPriorityRowStyle(
+      tr,
+      entry,
+      incentiveState.priorityRanks || new Map()
+    );
 
     const checkCell = document.createElement("td");
     checkCell.className = "select-col";
@@ -7923,6 +8862,23 @@
     }
     priceCell.append(priceText);
     tr.append(priceCell);
+
+    const spreadCell = document.createElement("td");
+    spreadCell.className = "points-num";
+    const spreadText = document.createElement("span");
+    spreadText.textContent = formatSignedPrice(entry.spread);
+    const spreadValue = Number(entry.spread);
+    if (entry.spread === null || entry.spread === undefined) {
+      spreadText.className = "price-diff-flat";
+    } else if (spreadValue > 0) {
+      spreadText.className = "price-diff-up";
+    } else if (spreadValue < 0) {
+      spreadText.className = "price-diff-down";
+    } else {
+      spreadText.className = "price-diff-flat";
+    }
+    spreadCell.append(spreadText);
+    tr.append(spreadCell);
 
     addTextCell(formatPoints(entry.spread_points), "points-num");
     addTextCell(formatPoints(entry.estimated_points), "points-num");
@@ -7995,6 +8951,7 @@
       priorityInput.min = "0";
       priorityInput.step = "1";
       priorityInput.placeholder = "—";
+      priorityInput.dataset.priorityInput = "true";
       priorityInput.value =
         entry.priority === null || entry.priority === undefined
           ? ""
@@ -8017,6 +8974,9 @@
         entry.priority = value;
         incentiveState.dirty = true;
         updateIncentiveControls();
+      });
+      priorityInput.addEventListener("blur", (event) => {
+        applyPriorityBlur("incentive", entry, priorityInput, event);
       });
       priorityCell.append(priorityInput);
     }
@@ -8123,10 +9083,10 @@
     const enabled = entries.filter((entry) => entry.is_enabled);
     const cards = [
       {
-        label: "溢价品规",
+        label: "激励品规",
         value: entries.length,
         tone: "",
-        hint: "当前价格版本全部溢价商品",
+        hint: "平价 + 溢价商品",
       },
       {
         label: "启用商品",
@@ -8804,6 +9764,53 @@
       }
     });
 
+    els.formulaNew.addEventListener("click", () => createFormulaScheme());
+    els.formulaDuplicate.addEventListener("click", duplicateFormulaScheme);
+    els.formulaActivate.addEventListener("click", askActivateFormulaScheme);
+    els.formulaDelete.addEventListener("click", askDeleteFormulaScheme);
+    els.formulaSave.addEventListener("click", saveFormulaScheme);
+    els.formulaName.addEventListener("input", () => {
+      if (!formulaState.draft) {
+        return;
+      }
+      formulaState.draft.name = els.formulaName.value;
+      updateFormulaState();
+    });
+    els.formulaMarginRate.addEventListener("input", () => {
+      if (!formulaState.draft) {
+        return;
+      }
+      formulaState.draft.margin_rate =
+        Number(els.formulaMarginRate.value || 0) / 100;
+      updateFormulaState();
+    });
+    els.formulaConsumptionRate.addEventListener("input", () => {
+      if (!formulaState.draft) {
+        return;
+      }
+      formulaState.draft.consumption_rate =
+        Number(els.formulaConsumptionRate.value || 0) / 100;
+      updateFormulaState();
+    });
+
+    els.pointsShowAll.addEventListener("change", () => {
+      pointsState.showAll = els.pointsShowAll.checked;
+      pointsState.page = 1;
+      computePointsFiltered();
+      renderPointsTable();
+      updatePointsSummary();
+      updatePointsControls();
+    });
+
+    els.incentiveShowAll.addEventListener("change", () => {
+      incentiveState.showAll = els.incentiveShowAll.checked;
+      incentiveState.page = 1;
+      computeIncentiveFiltered();
+      renderIncentiveTable();
+      updateIncentiveSummary();
+      updateIncentiveControls();
+    });
+
     els.pointsSearch.addEventListener("input", () => {
       if (pointsSearchTimer) {
         clearTimeout(pointsSearchTimer);
@@ -8839,6 +9846,8 @@
     els.pointsResetFilters.addEventListener("click", () => {
       pointsState.filters = defaultColumnFilters(pointsFilterDefs());
       pointsState.sort = { field: "manual", order: "asc" };
+      pointsState.showAll = false;
+      els.pointsShowAll.checked = false;
       pointsState.selection.clear();
       pointsState.page = 1;
       renderPointsFilters();
@@ -8955,6 +9964,8 @@
     els.incentiveResetFilters.addEventListener("click", () => {
       incentiveState.filters = defaultColumnFilters(incentiveFilterDefs());
       incentiveState.sort = { field: "manual", order: "asc" };
+      incentiveState.showAll = false;
+      els.incentiveShowAll.checked = false;
       incentiveState.selection.clear();
       incentiveState.page = 1;
       renderIncentiveFilters();

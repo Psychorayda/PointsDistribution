@@ -4,13 +4,13 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import date
-from decimal import Decimal, ROUND_CEILING
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterator
 
+from .formula_engine import FormulaError, evaluate_rounded
+from .point_formula_storage import PointFormulaStorage, snapshot_json
 from .storage import DEFAULT_DB_PATH, NotFoundError, _now
-
-DEFAULT_MARGIN_RATE = Decimal("0.025")
 
 PRICE_CLASS_GROUP = {
     "超一类": "一类烟",
@@ -53,6 +53,10 @@ CREATE TABLE IF NOT EXISTS product_point_versions (
     inversion_count INTEGER NOT NULL DEFAULT 0,
     small_version_count INTEGER NOT NULL DEFAULT 0,
     margin_rate REAL NOT NULL DEFAULT 0.025,
+    formula_scheme_id INTEGER,
+    formula_scheme_name TEXT NOT NULL DEFAULT '',
+    formula_revision INTEGER,
+    formula_snapshot TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (price_version_id) REFERENCES price_versions(id)
         ON DELETE SET NULL
 );
@@ -75,6 +79,7 @@ CREATE TABLE IF NOT EXISTS product_point_items (
     base_points INTEGER NOT NULL DEFAULT 0,
     loss_based_points INTEGER NOT NULL DEFAULT 0,
     class_points INTEGER NOT NULL DEFAULT 0,
+    raw_class_points INTEGER NOT NULL DEFAULT 0,
     price_missing INTEGER NOT NULL DEFAULT 0,
     FOREIGN KEY (version_id) REFERENCES product_point_versions(id)
         ON DELETE CASCADE
@@ -124,12 +129,8 @@ _ITEM_COLUMNS = """
     id, version_id, seq, price_record_id, row_no, barcode, name,
     manufacturer, price_class, price_subclass, wholesale_price,
     market_circulation_price, spread, loss_points, base_points,
-    loss_based_points, class_points, price_missing
+    loss_based_points, class_points, raw_class_points, price_missing
 """
-
-
-def _ceil_decimal(value: Decimal) -> int:
-    return int(value.quantize(Decimal("1"), rounding=ROUND_CEILING))
 
 
 def _decimal(value: Any) -> Decimal | None:
@@ -146,6 +147,7 @@ class ProductPointStorage:
         configured = db_path or os.environ.get("PDM_DB") or DEFAULT_DB_PATH
         self.db_path = Path(configured)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.formula_store = PointFormulaStorage(self.db_path)
         self._init_schema()
 
     def _connect(self) -> sqlite3.Connection:
@@ -166,22 +168,55 @@ class ProductPointStorage:
     def _init_schema(self) -> None:
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
-            self._ensure_entry_columns(connection, "product_point_entries")
+            self._ensure_columns(
+                connection,
+                "product_point_entries",
+                {"priority": "INTEGER", "sort_order": "INTEGER"},
+            )
+            added_item_columns = self._ensure_columns(
+                connection,
+                "product_point_items",
+                {"raw_class_points": "INTEGER NOT NULL DEFAULT 0"},
+            )
+            if "raw_class_points" in added_item_columns:
+                connection.execute(
+                    """
+                    UPDATE product_point_items
+                    SET raw_class_points = class_points
+                    WHERE class_points <> 0
+                    """
+                )
+            self._ensure_columns(
+                connection,
+                "product_point_versions",
+                {
+                    "formula_scheme_id": "INTEGER",
+                    "formula_scheme_name": "TEXT NOT NULL DEFAULT ''",
+                    "formula_revision": "INTEGER",
+                    "formula_snapshot": "TEXT NOT NULL DEFAULT ''",
+                },
+            )
 
-    def _ensure_entry_columns(
-        self, connection: sqlite3.Connection, table: str
-    ) -> None:
+    def _ensure_columns(
+        self,
+        connection: sqlite3.Connection,
+        table: str,
+        definitions: dict[str, str],
+    ) -> set[str]:
         columns = {
             row["name"]
             for row in connection.execute(
                 f"PRAGMA table_info({table})"
             ).fetchall()
         }
-        for name in ("priority", "sort_order"):
+        added: set[str] = set()
+        for name, definition in definitions.items():
             if name not in columns:
                 connection.execute(
-                    f"ALTER TABLE {table} ADD COLUMN {name} INTEGER"
+                    f"ALTER TABLE {table} ADD COLUMN {name} {definition}"
                 )
+                added.add(name)
+        return added
 
     # ---------- generation ----------
 
@@ -194,8 +229,10 @@ class ProductPointStorage:
         if not version_key:
             raise ProductPointError("价格版本缺少版本号，无法生成商品积分")
 
+        scheme = self.formula_store.get_active_scheme()
+        formula_snapshot = snapshot_json(scheme)
         items = [
-            self._build_item(index, record)
+            self._build_item(index, record, scheme)
             for index, record in enumerate(records, start=1)
         ]
         item_count = len(items)
@@ -244,10 +281,22 @@ class ProductPointStorage:
                     connection.execute(
                         """
                         UPDATE product_point_versions
-                        SET item_count = ?, inversion_count = ?
+                        SET item_count = ?, inversion_count = ?,
+                            margin_rate = ?, formula_scheme_id = ?,
+                            formula_scheme_name = ?, formula_revision = ?,
+                            formula_snapshot = ?
                         WHERE id = ?
                         """,
-                        (item_count, inversion_count, version_id),
+                        (
+                            item_count,
+                            inversion_count,
+                            float(scheme.get("margin_rate") or 0),
+                            scheme.get("id"),
+                            str(scheme.get("name") or ""),
+                            int(scheme.get("revision") or 1),
+                            formula_snapshot,
+                            version_id,
+                        ),
                     )
             else:
                 cursor = connection.execute(
@@ -255,8 +304,10 @@ class ProductPointStorage:
                     INSERT INTO product_point_versions (
                         version_key, price_version_id, price_version_key,
                         source_filename, created_at, item_count,
-                        inversion_count, small_version_count, margin_rate
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+                        inversion_count, small_version_count, margin_rate,
+                        formula_scheme_id, formula_scheme_name,
+                        formula_revision, formula_snapshot
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
                     """,
                     (
                         version_key,
@@ -266,7 +317,11 @@ class ProductPointStorage:
                         _now(),
                         item_count,
                         inversion_count,
-                        float(DEFAULT_MARGIN_RATE),
+                        float(scheme.get("margin_rate") or 0),
+                        scheme.get("id"),
+                        str(scheme.get("name") or ""),
+                        int(scheme.get("revision") or 1),
+                        formula_snapshot,
                     ),
                 )
                 version_id = int(cursor.lastrowid)
@@ -275,13 +330,15 @@ class ProductPointStorage:
         return self.get_version(version_id)
 
     def _build_item(
-        self, seq: int, record: dict[str, Any]
+        self,
+        seq: int,
+        record: dict[str, Any],
+        scheme: dict[str, Any],
     ) -> dict[str, Any]:
         wholesale = _decimal(record.get("wholesale_price"))
         circulation = _decimal(record.get("market_circulation_price"))
         spread: float | None = None
-        loss_points = 0
-        base_points = 0
+        spread_decimal = Decimal(0)
         price_missing = 0
 
         if wholesale is None or circulation is None:
@@ -291,13 +348,60 @@ class ProductPointStorage:
                 Decimal("0.01")
             )
             spread = float(spread_decimal)
-            if spread_decimal < 0:
-                loss_points = _ceil_decimal(abs(spread_decimal))
-                base_points = _ceil_decimal(
-                    wholesale * DEFAULT_MARGIN_RATE
-                )
 
         subclass = str(record.get("price_class") or "").strip()
+        raw_class_points = CLASS_POINTS.get(subclass, 0)
+        context = {
+            "wholesale_price": wholesale or Decimal(0),
+            "market_circulation_price": circulation or Decimal(0),
+            "spread": spread_decimal,
+            "abs_spread": abs(spread_decimal),
+            "loss_spread": max(-spread_decimal, Decimal(0)),
+            "premium_spread": max(spread_decimal, Decimal(0)),
+            "margin_rate": Decimal(str(scheme.get("margin_rate") or 0)),
+            "consumption_rate": Decimal(
+                str(scheme.get("consumption_rate") or 0)
+            ),
+            "is_inversion": 1 if spread_decimal < 0 else 0,
+            "is_flat": 1 if spread_decimal == 0 else 0,
+            "is_premium": 1 if spread_decimal > 0 else 0,
+            "price_class_points": raw_class_points,
+            "is_manual": 0,
+        }
+
+        loss_points = self._evaluate_point(
+            scheme,
+            "nurture_loss_formula",
+            "nurture_loss_rounding",
+            context,
+            "培育亏损积分",
+        )
+        context["loss_points"] = loss_points
+        base_points = self._evaluate_point(
+            scheme,
+            "nurture_base_formula",
+            "nurture_base_rounding",
+            context,
+            "培育基础积分",
+        )
+        context["base_points"] = base_points
+        context["is_manual"] = 1
+        loss_based_points = self._evaluate_point(
+            scheme,
+            "nurture_estimated_manual_formula",
+            "nurture_estimated_manual_rounding",
+            context,
+            "培育人工测算积分",
+        )
+        context["is_manual"] = 0
+        class_points = self._evaluate_point(
+            scheme,
+            "nurture_estimated_class_formula",
+            "nurture_estimated_class_rounding",
+            context,
+            "培育价类测算积分",
+        )
+
         return {
             "seq": seq,
             "price_record_id": record.get("id"),
@@ -316,10 +420,29 @@ class ProductPointStorage:
             "spread": spread,
             "loss_points": loss_points,
             "base_points": base_points,
-            "loss_based_points": loss_points + base_points,
-            "class_points": CLASS_POINTS.get(subclass, 0),
+            "loss_based_points": loss_based_points,
+            "class_points": class_points,
+            "raw_class_points": raw_class_points,
             "price_missing": price_missing,
         }
+
+    def _evaluate_point(
+        self,
+        scheme: dict[str, Any],
+        formula_key: str,
+        rounding_key: str,
+        context: dict[str, Any],
+        label: str,
+    ) -> int:
+        try:
+            value = evaluate_rounded(
+                str(scheme.get(formula_key) or ""),
+                context,
+                str(scheme.get(rounding_key) or ""),
+            )
+        except FormulaError as exc:
+            raise ProductPointError(f"{label}公式计算失败：{exc}") from exc
+        return max(0, value)
 
     def _insert_items(
         self,
@@ -334,8 +457,8 @@ class ProductPointStorage:
                 manufacturer, price_class, price_subclass,
                 wholesale_price, market_circulation_price, spread,
                 loss_points, base_points, loss_based_points, class_points,
-                price_missing
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                raw_class_points, price_missing
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             [
                 (
@@ -355,6 +478,7 @@ class ProductPointStorage:
                     item["base_points"],
                     item["loss_based_points"],
                     item["class_points"],
+                    item["raw_class_points"],
                     item["price_missing"],
                 )
                 for item in items
@@ -520,7 +644,7 @@ class ProductPointStorage:
                     i.manufacturer, i.price_class, i.price_subclass,
                     i.wholesale_price, i.market_circulation_price, i.spread,
                     i.loss_points, i.base_points, i.loss_based_points,
-                    i.class_points, i.price_missing
+                    i.class_points, i.raw_class_points, i.price_missing
                 FROM product_point_entries e
                 JOIN product_point_items i ON i.id = e.item_id
                 WHERE e.small_version_id = ?

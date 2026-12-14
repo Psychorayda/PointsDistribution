@@ -263,6 +263,10 @@
               <input id="pointsSearch" type="search" placeholder="搜索商品名称、条码或生产厂商" autocomplete="off">
             </label>
             <span class="toolbar-hint">点击列名筛选，点击 ⇅ 排序</span>
+            <label class="points-toggle" for="pointsShowAll">
+              <input id="pointsShowAll" type="checkbox">
+              <span>商品全量展示</span>
+            </label>
             <button id="pointsResetFilters" class="btn btn-ghost" type="button">重置筛选与排序</button>
             <label class="points-cycle-field" for="pointsCycleSelect">
               <span>保存到</span>
@@ -351,6 +355,10 @@
               <input id="incentiveSearch" type="search" placeholder="搜索商品名称、条码或生产厂商" autocomplete="off">
             </label>
             <span class="toolbar-hint">点击列名筛选，点击 ⇅ 排序</span>
+            <label class="points-toggle" for="incentiveShowAll">
+              <input id="incentiveShowAll" type="checkbox">
+              <span>商品全量展示</span>
+            </label>
             <button id="incentiveResetFilters" class="btn btn-ghost" type="button">重置筛选与排序</button>
             <span class="points-spacer"></span>
             <button id="incentiveRetry" class="btn btn-ghost hidden" type="button">重试生成本期</button>
@@ -434,6 +442,9 @@
             <button class="settings-nav-item" type="button" data-settings-section="point-range">
               积分区间
             </button>
+            <button class="settings-nav-item" type="button" data-settings-section="point-formula">
+              积分公式
+            </button>
           </nav>
 
           <div id="calendarPane" class="settings-content">
@@ -514,6 +525,69 @@
                 <span id="pointRangeHistoryCount" class="count-pill">0</span>
               </div>
               <div id="pointRangeHistory" class="settings-history-list"></div>
+            </section>
+          </div>
+
+          <div id="pointFormulaPane" class="settings-content hidden">
+            <header class="settings-head">
+              <div>
+                <h2>积分公式</h2>
+                <p>维护培育、激励商品积分的计算方案。保存后只影响之后生成的积分版本，历史版本继续使用原方案。</p>
+              </div>
+              <div class="settings-actions">
+                <button id="formulaNew" class="btn btn-ghost btn-small" type="button">新建方案</button>
+                <button id="formulaDuplicate" class="btn btn-ghost btn-small" type="button">复制方案</button>
+                <button id="formulaActivate" class="btn btn-ghost btn-small" type="button">设为启用</button>
+                <button id="formulaDelete" class="btn btn-ghost btn-small" type="button">删除</button>
+                <button id="formulaSave" class="btn btn-primary" type="button" disabled>保存方案</button>
+              </div>
+            </header>
+
+            <div class="settings-meta">
+              <span id="formulaCurrent">当前启用：—</span>
+              <span id="formulaStatus" class="settings-status"></span>
+            </div>
+
+            <div class="formula-layout">
+              <aside class="formula-scheme-panel">
+                <div class="formula-scheme-head">方案列表</div>
+                <div id="formulaSchemeList" class="formula-scheme-list"></div>
+              </aside>
+
+              <div class="formula-editor">
+                <div class="formula-editor-head">
+                  <label class="formula-name-field" for="formulaName">
+                    <span>方案名称</span>
+                    <input id="formulaName" type="text" maxlength="60" autocomplete="off">
+                  </label>
+                  <span id="formulaRevision" class="mini-chip"></span>
+                </div>
+
+                <div class="formula-rates">
+                  <label class="formula-rate-field" for="formulaMarginRate">
+                    <span>盈利率</span>
+                    <input id="formulaMarginRate" type="number" min="0" max="10000" step="0.01">
+                    <span>%</span>
+                  </label>
+                  <label class="formula-rate-field" for="formulaConsumptionRate">
+                    <span>消耗率</span>
+                    <input id="formulaConsumptionRate" type="number" min="0" max="10000" step="0.01">
+                    <span>%</span>
+                  </label>
+                  <span class="settings-hint">消耗率 105% 等价于公式中的 1.05</span>
+                </div>
+
+                <div id="formulaSections" class="formula-sections"></div>
+                <div id="formulaError" class="settings-error hidden"></div>
+              </div>
+            </div>
+
+            <section class="settings-history">
+              <div class="settings-history-head">
+                <h3>方案版本</h3>
+                <span id="formulaHistoryCount" class="count-pill">0</span>
+              </div>
+              <div id="formulaHistory" class="settings-history-list"></div>
             </section>
           </div>
         </div>

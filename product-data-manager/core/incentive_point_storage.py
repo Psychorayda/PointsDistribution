@@ -3,14 +3,18 @@ from __future__ import annotations
 import os
 import sqlite3
 from contextlib import contextmanager
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Iterator
 
+from .formula_engine import FormulaError, evaluate_rounded
+from .point_formula_storage import (
+    DEFAULT_SCHEME,
+    scheme_from_snapshot,
+    snapshot_json,
+)
 from .product_point_storage import PRICE_CLASS_GROUP
 from .storage import DEFAULT_DB_PATH, NotFoundError, _now
-
-SUBSIDY_RATE = Decimal("1.05")
 
 
 class IncentivePointError(Exception):
@@ -38,6 +42,10 @@ CREATE TABLE IF NOT EXISTS incentive_point_versions (
     item_count INTEGER NOT NULL DEFAULT 0,
     small_version_count INTEGER NOT NULL DEFAULT 0,
     subsidy_rate REAL NOT NULL DEFAULT 1.05,
+    formula_scheme_id INTEGER,
+    formula_scheme_name TEXT NOT NULL DEFAULT '',
+    formula_revision INTEGER,
+    formula_snapshot TEXT NOT NULL DEFAULT '',
     FOREIGN KEY (nurture_version_id) REFERENCES product_point_versions(id)
         ON DELETE CASCADE,
     FOREIGN KEY (price_version_id) REFERENCES price_versions(id)
@@ -108,10 +116,6 @@ CREATE INDEX IF NOT EXISTS idx_incentive_point_entries_small
 """
 
 
-def _round_half_up(value: Decimal) -> int:
-    return int(value.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
-
-
 def _decimal(value: Any) -> Decimal | None:
     if value is None or value == "":
         return None
@@ -146,18 +150,21 @@ class IncentivePointStorage:
     def _init_schema(self) -> None:
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
-            columns = {
-                row["name"]
-                for row in connection.execute(
-                    "PRAGMA table_info(incentive_point_entries)"
-                ).fetchall()
-            }
-            for name in ("priority", "sort_order"):
-                if name not in columns:
-                    connection.execute(
-                        f"ALTER TABLE incentive_point_entries "
-                        f"ADD COLUMN {name} INTEGER"
-                    )
+            self._ensure_columns(
+                connection,
+                "incentive_point_entries",
+                {"priority": "INTEGER", "sort_order": "INTEGER"},
+            )
+            self._ensure_columns(
+                connection,
+                "incentive_point_versions",
+                {
+                    "formula_scheme_id": "INTEGER",
+                    "formula_scheme_name": "TEXT NOT NULL DEFAULT ''",
+                    "formula_revision": "INTEGER",
+                    "formula_snapshot": "TEXT NOT NULL DEFAULT ''",
+                },
+            )
             connection.execute(
                 """
                 INSERT INTO incentive_point_settings (id, enabled_at)
@@ -167,6 +174,24 @@ class IncentivePointStorage:
                 """,
                 (_now(),),
             )
+
+    def _ensure_columns(
+        self,
+        connection: sqlite3.Connection,
+        table: str,
+        definitions: dict[str, str],
+    ) -> None:
+        columns = {
+            row["name"]
+            for row in connection.execute(
+                f"PRAGMA table_info({table})"
+            ).fetchall()
+        }
+        for name, definition in definitions.items():
+            if name not in columns:
+                connection.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {name} {definition}"
+                )
 
     # ---------- generation ----------
 
@@ -222,7 +247,9 @@ class IncentivePointStorage:
             """
             SELECT s.id, s.version_id, s.version_date, s.revision,
                    s.created_at, v.version_key, v.price_version_id,
-                   v.price_version_key, v.source_filename
+                   v.price_version_key, v.source_filename,
+                   v.formula_scheme_id, v.formula_scheme_name,
+                   v.formula_revision, v.formula_snapshot
             FROM product_point_small_versions s
             JOIN product_point_versions v ON v.id = s.version_id
             WHERE s.id = ?
@@ -233,6 +260,14 @@ class IncentivePointStorage:
             raise NotFoundError(f"培育小版本 {small_version_id} 不存在")
         return dict(row)
 
+    def _scheme_for_nurture(
+        self, nurture: dict[str, Any]
+    ) -> dict[str, Any]:
+        snapshot = nurture.get("formula_snapshot")
+        if snapshot:
+            return scheme_from_snapshot(snapshot)
+        return dict(DEFAULT_SCHEME)
+
     def _ensure_version(
         self,
         connection: sqlite3.Connection,
@@ -242,6 +277,8 @@ class IncentivePointStorage:
             "SELECT * FROM incentive_point_versions WHERE nurture_version_id = ?",
             (nurture["version_id"],),
         ).fetchone()
+        scheme = self._scheme_for_nurture(nurture)
+        formula_snapshot = snapshot_json(scheme)
 
         if existing is None:
             price_version_id = nurture["price_version_id"]
@@ -249,14 +286,18 @@ class IncentivePointStorage:
                 raise IncentivePointError(
                     "来源价格版本已删除，无法生成激励商品积分"
                 )
-            items = self._build_items(connection, int(price_version_id))
+            items = self._build_items(
+                connection, int(price_version_id), scheme
+            )
             cursor = connection.execute(
                 """
                 INSERT INTO incentive_point_versions (
                     nurture_version_id, version_key, price_version_id,
                     price_version_key, source_filename, created_at,
-                    item_count, small_version_count, subsidy_rate
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
+                    item_count, small_version_count, subsidy_rate,
+                    formula_scheme_id, formula_scheme_name,
+                    formula_revision, formula_snapshot
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
                 """,
                 (
                     nurture["version_id"],
@@ -266,7 +307,11 @@ class IncentivePointStorage:
                     nurture["source_filename"],
                     _now(),
                     len(items),
-                    float(SUBSIDY_RATE),
+                    float(scheme.get("consumption_rate") or 0),
+                    scheme.get("id"),
+                    str(scheme.get("name") or ""),
+                    int(scheme.get("revision") or 1),
+                    formula_snapshot,
                 ),
             )
             version_id = int(cursor.lastrowid)
@@ -298,7 +343,7 @@ class IncentivePointStorage:
         )
         if small_count == 0 and nurture["price_version_id"] is not None:
             items = self._build_items(
-                connection, int(nurture["price_version_id"])
+                connection, int(nurture["price_version_id"]), scheme
             )
             connection.execute(
                 "DELETE FROM incentive_point_items WHERE version_id = ?",
@@ -306,13 +351,30 @@ class IncentivePointStorage:
             )
             self._insert_items(connection, version_id, items)
             connection.execute(
-                "UPDATE incentive_point_versions SET item_count = ? WHERE id = ?",
-                (len(items), version_id),
+                """
+                UPDATE incentive_point_versions
+                SET item_count = ?, subsidy_rate = ?,
+                    formula_scheme_id = ?, formula_scheme_name = ?,
+                    formula_revision = ?, formula_snapshot = ?
+                WHERE id = ?
+                """,
+                (
+                    len(items),
+                    float(scheme.get("consumption_rate") or 0),
+                    scheme.get("id"),
+                    str(scheme.get("name") or ""),
+                    int(scheme.get("revision") or 1),
+                    formula_snapshot,
+                    version_id,
+                ),
             )
         return version_id
 
     def _build_items(
-        self, connection: sqlite3.Connection, price_version_id: int
+        self,
+        connection: sqlite3.Connection,
+        price_version_id: int,
+        scheme: dict[str, Any],
     ) -> list[dict[str, Any]]:
         rows = connection.execute(
             """
@@ -334,11 +396,38 @@ class IncentivePointStorage:
             if wholesale is None or circulation is None:
                 continue
             spread = (circulation - wholesale).quantize(Decimal("0.01"))
-            if spread <= 0:
+            if spread < 0:
                 continue
-            spread_points = _round_half_up(spread)
-            estimated_points = _round_half_up(
-                Decimal(spread_points) * SUBSIDY_RATE
+            context = {
+                "wholesale_price": wholesale,
+                "market_circulation_price": circulation,
+                "spread": spread,
+                "abs_spread": abs(spread),
+                "loss_spread": max(-spread, Decimal(0)),
+                "premium_spread": max(spread, Decimal(0)),
+                "margin_rate": Decimal(str(scheme.get("margin_rate") or 0)),
+                "consumption_rate": Decimal(
+                    str(scheme.get("consumption_rate") or 0)
+                ),
+                "is_inversion": 1 if spread < 0 else 0,
+                "is_flat": 1 if spread == 0 else 0,
+                "is_premium": 1 if spread > 0 else 0,
+                "is_manual": 0,
+            }
+            spread_points = self._evaluate_point(
+                scheme,
+                "incentive_spread_formula",
+                "incentive_spread_rounding",
+                context,
+                "激励顺价积分",
+            )
+            context["spread_points"] = spread_points
+            estimated_points = self._evaluate_point(
+                scheme,
+                "incentive_estimated_formula",
+                "incentive_estimated_rounding",
+                context,
+                "激励测算积分",
             )
             subclass = str(row["price_class"] or "").strip()
             items.append(
@@ -364,6 +453,24 @@ class IncentivePointStorage:
                 }
             )
         return items
+
+    def _evaluate_point(
+        self,
+        scheme: dict[str, Any],
+        formula_key: str,
+        rounding_key: str,
+        context: dict[str, Any],
+        label: str,
+    ) -> int:
+        try:
+            value = evaluate_rounded(
+                str(scheme.get(formula_key) or ""),
+                context,
+                str(scheme.get(rounding_key) or ""),
+            )
+        except FormulaError as exc:
+            raise IncentivePointError(f"{label}公式计算失败：{exc}") from exc
+        return max(0, value)
 
     def _insert_items(
         self,

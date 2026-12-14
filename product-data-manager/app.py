@@ -49,6 +49,11 @@ from core.product_point_storage import (
     ProductPointError,
     ProductPointStorage,
 )
+from core.point_formula_storage import (
+    PointFormulaConflictError,
+    PointFormulaError,
+    PointFormulaStorage,
+)
 from core.point_range_storage import (
     DEFAULT_PLAN_DATE,
     POINT_RANGE_METRIC,
@@ -83,6 +88,7 @@ inventory_store = InventoryStorage(store.db_path)
 price_store = PriceStorage(store.db_path)
 product_point_store = ProductPointStorage(store.db_path)
 incentive_point_store = IncentivePointStorage(store.db_path)
+point_formula_store = PointFormulaStorage(store.db_path)
 point_range_store = PointRangeStorage(store.db_path)
 version_center_store = VersionCenterStorage(store.db_path)
 
@@ -176,6 +182,25 @@ class FilterOptionsPayload(BaseModel):
 class PointRangePayload(BaseModel):
     boundaries: list[int]
     base_version_id: int | None = None
+    base_revision: int | None = None
+
+
+class PointFormulaPayload(BaseModel):
+    name: str
+    margin_rate: float = 0.025
+    consumption_rate: float = 1.05
+    nurture_loss_formula: str = "max(-spread, 0)"
+    nurture_loss_rounding: str = "ceil"
+    nurture_base_formula: str = "wholesale_price * margin_rate * is_inversion"
+    nurture_base_rounding: str = "ceil"
+    nurture_estimated_manual_formula: str = "loss_points + base_points"
+    nurture_estimated_manual_rounding: str = "half_up"
+    nurture_estimated_class_formula: str = "price_class_points"
+    nurture_estimated_class_rounding: str = "half_up"
+    incentive_spread_formula: str = "max(spread, 0)"
+    incentive_spread_rounding: str = "half_up"
+    incentive_estimated_formula: str = "spread_points * consumption_rate"
+    incentive_estimated_rounding: str = "half_up"
     base_revision: int | None = None
 
 
@@ -1784,6 +1809,86 @@ def save_point_range_version(payload: PointRangePayload) -> dict:
     except PointRangeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _point_range_payload(version, date.today().isoformat())
+
+
+@app.get("/api/settings/point-formulas")
+def list_point_formulas() -> dict:
+    schemes = point_formula_store.list_schemes()
+    active = point_formula_store.get_active_scheme()
+    return {
+        "schemes": schemes,
+        "active_id": active["id"] if active else None,
+        "metadata": PointFormulaStorage.metadata(),
+    }
+
+
+@app.get("/api/settings/point-formulas/{scheme_id}")
+def get_point_formula(scheme_id: int) -> dict:
+    try:
+        scheme = point_formula_store.get_scheme(scheme_id)
+        history = point_formula_store.get_history(scheme_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {
+        "scheme": scheme,
+        "history": history,
+        "metadata": PointFormulaStorage.metadata(),
+    }
+
+
+@app.post("/api/settings/point-formulas")
+def create_point_formula(payload: PointFormulaPayload) -> dict:
+    try:
+        scheme = point_formula_store.create_scheme(
+            payload.model_dump(exclude={"base_revision"})
+        )
+    except PointFormulaError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"scheme": scheme, "schemes": point_formula_store.list_schemes()}
+
+
+@app.put("/api/settings/point-formulas/{scheme_id}")
+def update_point_formula(
+    scheme_id: int, payload: PointFormulaPayload
+) -> dict:
+    try:
+        scheme = point_formula_store.update_scheme(
+            scheme_id,
+            payload.model_dump(exclude={"base_revision"}),
+            base_revision=payload.base_revision,
+        )
+        history = point_formula_store.get_history(scheme_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PointFormulaConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except PointFormulaError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "scheme": scheme,
+        "schemes": point_formula_store.list_schemes(),
+        "history": history,
+    }
+
+
+@app.post("/api/settings/point-formulas/{scheme_id}/activate")
+def activate_point_formula(scheme_id: int) -> dict:
+    try:
+        scheme = point_formula_store.activate_scheme(scheme_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"scheme": scheme, "schemes": point_formula_store.list_schemes()}
+
+
+@app.delete("/api/settings/point-formulas/{scheme_id}")
+def delete_point_formula(scheme_id: int) -> dict:
+    try:
+        point_formula_store.delete_scheme(scheme_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except PointFormulaError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"status": "deleted"}
 
 
 def _available_port(start: int, attempts: int = 20) -> int:

@@ -21,6 +21,7 @@ HEADERS = [
     "价类",
     "价类细分",
     "批发价",
+    "顺价价差",
     "顺价积分",
     "测算积分",
     "上期积分",
@@ -37,6 +38,7 @@ COLUMN_WIDTHS = {
     "价类": 10,
     "价类细分": 11,
     "批发价": 11,
+    "顺价价差": 11,
     "顺价积分": 10,
     "测算积分": 10,
     "上期积分": 10,
@@ -45,7 +47,7 @@ COLUMN_WIDTHS = {
     "是否人工赋分": 13,
 }
 
-PRICE_HEADERS = {"批发价"}
+PRICE_HEADERS = {"批发价", "顺价价差"}
 POINT_HEADERS = {"优先级", "顺价积分", "测算积分", "上期积分", "本期积分"}
 
 
@@ -114,6 +116,7 @@ def _row_values(entry: dict[str, Any]) -> list[Any]:
         entry.get("price_class", ""),
         entry.get("price_subclass", ""),
         entry.get("wholesale_price"),
+        entry.get("spread"),
         entry.get("spread_points", 0),
         entry.get("estimated_points", 0),
         entry.get("previous_points", 0),
