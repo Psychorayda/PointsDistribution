@@ -376,7 +376,9 @@ class ProductPointStorageTests(unittest.TestCase):
             version["id"], payload, version_date="2026-11-08"
         )
         small_id = saved["current_small_version"]["id"]
-        saved_entries = self.storage.get_small_version(small_id)["entries"]
+        small_detail = self.storage.get_small_version(small_id)
+        self.assertTrue(small_detail["is_latest"])
+        saved_entries = small_detail["entries"]
         self.assertEqual(saved_entries[0]["priority"], 5)
         self.assertEqual(saved_entries[1]["sort_order"], 1)
 

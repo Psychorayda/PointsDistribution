@@ -705,6 +705,56 @@ class CustomerStorage:
                 "SELECT available_points FROM customer_records WHERE version_id = ?",
                 (version_id,),
             ).fetchall()
+            points_totals = connection.execute(
+                """
+                SELECT
+                    COALESCE(SUM(earned_points), 0) AS earned_total,
+                    COALESCE(SUM(available_points), 0) AS available_total
+                FROM customer_records WHERE version_id = ?
+                """,
+                (version_id,),
+            ).fetchone()
+            archive_row = None
+            table_names = {
+                row["name"]
+                for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                ).fetchall()
+            }
+            if "archive_versions" in table_names:
+                if "version_dependencies" in table_names:
+                    archive_row = connection.execute(
+                        """
+                        SELECT a.total_rows, a.version_key
+                        FROM version_dependencies d
+                        JOIN archive_versions a ON a.id = d.upstream_id
+                        WHERE d.downstream_table = 'customer_versions'
+                          AND d.downstream_id = ?
+                          AND d.upstream_table = 'archive_versions'
+                        ORDER BY d.id DESC
+                        LIMIT 1
+                        """,
+                        (version_id,),
+                    ).fetchone()
+                cycle_id = version.get("cycle_id")
+                if archive_row is None and cycle_id is not None:
+                    archive_columns = {
+                        row["name"]
+                        for row in connection.execute(
+                            "PRAGMA table_info(archive_versions)"
+                        ).fetchall()
+                    }
+                    if "cycle_id" in archive_columns:
+                        archive_row = connection.execute(
+                            """
+                            SELECT total_rows, version_key
+                            FROM archive_versions
+                            WHERE cycle_id = ?
+                            ORDER BY uploaded_at DESC, id DESC
+                            LIMIT 1
+                            """,
+                            (int(cycle_id),),
+                        ).fetchone()
 
         tier_counter: Counter[int] = Counter()
         if ranges:
@@ -744,6 +794,20 @@ class CustomerStorage:
         return {
             **version,
             "manager_count": int(manager_count),
+            "earned_points_total": int(points_totals["earned_total"] or 0),
+            "available_points_total": int(
+                points_totals["available_total"] or 0
+            ),
+            "archive_total_rows": (
+                int(archive_row["total_rows"])
+                if archive_row is not None
+                else None
+            ),
+            "archive_version_key": (
+                str(archive_row["version_key"])
+                if archive_row is not None
+                else None
+            ),
             "districts": [dict(row) for row in districts],
             "tiers": [dict(row) for row in tiers],
             "business_types": [dict(row) for row in business_types],

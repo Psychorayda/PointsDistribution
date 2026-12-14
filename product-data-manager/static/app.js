@@ -105,6 +105,78 @@
     return `${sign}${number.toFixed(1)}%`;
   };
 
+  const formatRatio = (part, total) => {
+    const numerator = Number(part);
+    const denominator = Number(total);
+    if (
+      !Number.isFinite(numerator) ||
+      !Number.isFinite(denominator) ||
+      denominator <= 0
+    ) {
+      return "—";
+    }
+    return formatShare((numerator / denominator) * 100);
+  };
+
+  const INVENTORY_CARTONS_PER_BOX = 250;
+
+  const inventoryUnitLabel = () =>
+    state.module === "inventory" && state.inventoryUnit === "carton"
+      ? "条"
+      : "箱";
+
+  const toInventoryDisplay = (value) => {
+    if (value === null || value === undefined || value === "") {
+      return null;
+    }
+    const number = Number(value);
+    if (Number.isNaN(number)) {
+      return null;
+    }
+    return (
+      number *
+      (state.module === "inventory" && state.inventoryUnit === "carton"
+        ? INVENTORY_CARTONS_PER_BOX
+        : 1)
+    );
+  };
+
+  const formatInventoryQty = (value) => {
+    const converted = toInventoryDisplay(value);
+    return converted === null ? "—" : formatQty(converted);
+  };
+
+  const formatInventorySignedQty = (value) => {
+    const converted = toInventoryDisplay(value);
+    return converted === null ? "—" : formatSignedQty(converted);
+  };
+
+  const formatInventoryTotal = (value) => {
+    const converted = toInventoryDisplay(value);
+    if (converted === null) {
+      return "—";
+    }
+    return converted.toLocaleString("zh-CN", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+  };
+
+  const formatInventorySignedTotal = (value) => {
+    const converted = toInventoryDisplay(value);
+    if (converted === null) {
+      return "—";
+    }
+    const sign = converted > 0 ? "+" : "";
+    return (
+      sign +
+      converted.toLocaleString("zh-CN", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })
+    );
+  };
+
   const formatText = (value) =>
     value === null || value === undefined || value === ""
       ? "—"
@@ -278,38 +350,41 @@
           filterKey: "status",
         },
       ],
-      summaryCards: (summary) => [
-        {
-          label: "总记录",
-          value: summary.total_rows,
-          tone: "",
-          hint: "当前版本全部商品",
-        },
-        {
-          label: "正常数据",
-          value: summary.normal_rows,
-          tone: "green",
-          hint: "含已排除异常",
-        },
-        {
-          label: "待审核异常",
-          value: summary.pending_rows,
-          tone: "red",
-          hint: "需要人工确认",
-        },
-        {
-          label: "已排除异常",
-          value: summary.cleared_rows,
-          tone: "gray",
-          hint: "已确认无误",
-        },
-        {
-          label: "厂家数量",
-          value: summary.manufacturer_count,
-          tone: "blue",
-          hint: "去重统计",
-        },
-      ],
+      summaryCards: (summary) => {
+        const total = Number(summary.total_rows || 0);
+        const pending = Number(summary.pending_rows || 0);
+        const tagCounts = new Map(
+          (summary.tags || []).map((item) => [item.name, Number(item.count || 0)])
+        );
+        const nurture = tagCounts.get("培育") || 0;
+        const incentive = tagCounts.get("激励") || 0;
+        return [
+          {
+            label: "总商品数",
+            value: total,
+            tone: "",
+            hint: "当前版本全部商品",
+          },
+          {
+            label: "待审核异常",
+            value: pending,
+            tone: "red",
+            hint: `占比 ${formatRatio(pending, total)}`,
+          },
+          {
+            label: "培育商品数",
+            value: nurture,
+            tone: "blue",
+            hint: `占比 ${formatRatio(nurture, total)}`,
+          },
+          {
+            label: "激励商品数",
+            value: incentive,
+            tone: "green",
+            hint: `占比 ${formatRatio(incentive, total)}`,
+          },
+        ];
+      },
       detailFields: (item) => [
         { label: "卷烟编码", value: formatText(item.code), mono: true },
         { label: "卷烟价类", value: formatText(item.price_class) },
@@ -339,11 +414,11 @@
         `/api/customer/records/${recordId}/review`,
       exportEndpoint: (versionId) =>
         `/api/customer/versions/${versionId}/export`,
-      searchPlaceholder: "搜索客户编码、名称、区县或客户经理",
+      searchPlaceholder: "搜索客户编码、名称或客户经理",
       uploadTitle: "上传客户积分",
       uploadHint: "点击选择或拖入 .xlsx 文件",
       emptyText: "请先上传一个客户积分查询导出文件",
-      minWidth: 1760,
+      minWidth: 1488,
       defaultSort: { field: "row_no", order: "asc" },
       batchReviewEndpoint: (versionId) =>
         `/api/customer/versions/${versionId}/records/batch-review`,
@@ -356,28 +431,12 @@
         `客户编码 ${item.customer_code || "—"} · 原表第 ${item.row_no} 行`,
       filters: [
         {
-          key: "district",
-          label: "区县",
-          kind: "combo",
-          optionField: "district",
-          valueField: "district",
-          dependsOn: [],
-        },
-        {
           key: "tier_text",
           label: "档位",
           kind: "combo",
           optionField: "tier_text",
           valueField: "tier_text",
-          dependsOn: ["district"],
-        },
-        {
-          key: "business_type",
-          label: "业态",
-          kind: "combo",
-          optionField: "business_type",
-          valueField: "business_type",
-          dependsOn: ["district"],
+          dependsOn: [],
         },
         {
           key: "point_tiers",
@@ -418,14 +477,6 @@
           format: formatText,
         },
         {
-          key: "district",
-          label: "所属区县",
-          sort: "district",
-          width: 168,
-          filterKey: "district",
-          format: formatText,
-        },
-        {
           key: "market_dept",
           label: "市场部",
           sort: "market_dept",
@@ -461,14 +512,6 @@
           label: "积分区间",
           sort: "point_range_label",
           width: 118,
-          format: formatText,
-        },
-        {
-          key: "business_type",
-          label: "业态",
-          sort: "business_type",
-          width: 104,
-          filterKey: "business_type",
           format: formatText,
         },
         {
@@ -521,38 +564,40 @@
           filterKey: "status",
         },
       ],
-      summaryCards: (summary) => [
-        {
-          label: "总记录",
-          value: summary.total_rows,
-          tone: "",
-          hint: "当前版本全部客户",
-        },
-        {
-          label: "正常数据",
-          value: summary.normal_rows,
-          tone: "green",
-          hint: "含已排除异常",
-        },
-        {
-          label: "待审核异常",
-          value: summary.pending_rows,
-          tone: "red",
-          hint: "需要人工确认",
-        },
-        {
-          label: "已排除异常",
-          value: summary.cleared_rows,
-          tone: "gray",
-          hint: "已确认无误",
-        },
-        {
-          label: "区县数量",
-          value: summary.district_count,
-          tone: "blue",
-          hint: `客户经理 ${summary.manager_count} 人`,
-        },
-      ],
+      summaryCards: (summary) => {
+        const total = Number(summary.total_rows || 0);
+        const pending = Number(summary.pending_rows || 0);
+        const archiveTotal = Number(summary.archive_total_rows || 0);
+        const archiveHint = archiveTotal > 0
+          ? `占客户档案数据 ${formatRatio(total, archiveTotal)}`
+          : "暂无关联客户档案数据";
+        return [
+          {
+            label: "总客户数",
+            value: total,
+            tone: "",
+            hint: archiveHint,
+          },
+          {
+            label: "待审核异常",
+            value: pending,
+            tone: "red",
+            hint: `占比 ${formatRatio(pending, total)}`,
+          },
+          {
+            label: "累计获得积分",
+            value: formatPoints(summary.earned_points_total),
+            tone: "blue",
+            hint: "全部客户累计获得积分合计",
+          },
+          {
+            label: "当前可用积分",
+            value: formatPoints(summary.available_points_total),
+            tone: "green",
+            hint: "全部客户当前可用积分合计",
+          },
+        ];
+      },
       detailFields: (item) => [
         {
           label: "客户编码",
@@ -561,10 +606,8 @@
         },
         { label: "档位", value: formatText(item.tier_text) },
         { label: "客户名称", value: formatText(item.customer_name), wide: true },
-        { label: "所属区县", value: formatText(item.district) },
         { label: "市场部", value: formatText(item.market_dept) },
         { label: "客户经理", value: formatText(item.manager_name) },
-        { label: "业态", value: formatText(item.business_type) },
         { label: "累计获得积分", value: formatPoints(item.earned_points) },
         { label: "累计使用积分", value: formatPoints(item.used_points) },
         { label: "累计过期积分", value: formatPoints(item.expired_points) },
@@ -826,38 +869,48 @@
           filterKey: "status",
         },
       ],
-      summaryCards: (summary) => [
-        {
-          label: "总记录",
-          value: summary.total_rows,
-          tone: "",
-          hint: "当前版本全部客户",
-        },
-        {
-          label: "正常数据",
-          value: summary.normal_rows,
-          tone: "green",
-          hint: "含已排除异常",
-        },
-        {
-          label: "待审核异常",
-          value: summary.pending_rows,
-          tone: "red",
-          hint: "需要人工确认",
-        },
-        {
-          label: "已排除异常",
-          value: summary.cleared_rows,
-          tone: "gray",
-          hint: "已确认无误",
-        },
-        {
-          label: "市场部数量",
-          value: summary.market_dept_count,
-          tone: "blue",
-          hint: `云POS ${summary.cloud_pos_count} 户`,
-        },
-      ],
+      summaryCards: (summary) => {
+        const total = Number(summary.total_rows || 0);
+        const pending = Number(summary.pending_rows || 0);
+        const cloudPos = Number(summary.cloud_pos_count || 0);
+        const depts = summary.market_depts || [];
+        const deptTotal = depts.reduce(
+          (sum, item) => sum + Number(item.count || 0),
+          0
+        );
+        return [
+          {
+            label: "总客户数",
+            value: total,
+            tone: "",
+            hint: "当前版本全部客户",
+          },
+          {
+            label: "待审核异常",
+            value: pending,
+            tone: "red",
+            hint: `占比 ${formatRatio(pending, total)}`,
+          },
+          {
+            label: "各营销部客户数",
+            value: deptTotal,
+            tone: "blue",
+            hint: depts.length
+              ? "各市场部客户数及占比"
+              : "暂无市场部数据",
+            lines: depts.map(
+              (item) =>
+                `${item.name} ${item.count}（${formatRatio(item.count, total)}）`
+            ),
+          },
+          {
+            label: "云POS客户数",
+            value: cloudPos,
+            tone: "green",
+            hint: `占比 ${formatRatio(cloudPos, total)}`,
+          },
+        ];
+      },
       detailFields: (item) => [
         {
           label: "许可证号",
@@ -973,11 +1026,11 @@
         },
         {
           key: "qty",
-          label: "总可用数（箱）",
+          label: () => `总可用数（${inventoryUnitLabel()}）`,
           sort: "qty",
           className: "num",
           width: 140,
-          format: formatQty,
+          format: formatInventoryQty,
         },
         {
           key: "rank",
@@ -997,15 +1050,15 @@
         },
         {
           key: "prev_qty",
-          label: "上期库存",
+          label: () => `上期库存（${inventoryUnitLabel()}）`,
           sort: "prev_qty",
           className: "num",
           width: 118,
-          format: formatQty,
+          format: formatInventoryQty,
         },
         {
           key: "delta",
-          label: "变化量",
+          label: () => `变化量（${inventoryUnitLabel()}）`,
           sort: "delta",
           className: "num",
           width: 118,
@@ -1017,7 +1070,7 @@
             if (!item.has_prev) {
               return "—";
             }
-            return formatSignedQty(value);
+            return formatInventorySignedQty(value);
           },
         },
         {
@@ -1050,22 +1103,32 @@
       summaryCards: (summary) => {
         const hasPrev = Boolean(summary.prev_version_key);
         const delta = summary.delta_total;
+        const totalRows = Number(summary.total_rows || 0);
+        const pending = Number(summary.pending_rows || 0);
+        const inStock = Number(summary.in_stock_count || 0);
+        const unit = inventoryUnitLabel();
         return [
           {
-            label: "总库存（箱）",
-            value: formatQty(summary.total_qty),
+            label: `总库存（${unit}）`,
+            value: formatInventoryTotal(summary.total_qty),
             tone: "blue",
             hint: "全部 SKU 可用库存合计",
           },
           {
-            label: "SKU 数量",
-            value: summary.sku_count ?? summary.total_rows,
-            tone: "",
-            hint: "有库存的商品数",
+            label: "待审核异常",
+            value: pending,
+            tone: "red",
+            hint: `占比 ${formatRatio(pending, totalRows)}`,
           },
           {
-            label: "较上期净变化",
-            value: hasPrev ? formatSignedQty(delta) : "—",
+            label: "有库存商品数量",
+            value: inStock,
+            tone: "",
+            hint: `占比 ${formatRatio(inStock, totalRows)}`,
+          },
+          {
+            label: "较上期变化",
+            value: hasPrev ? formatInventorySignedTotal(delta) : "—",
             tone: !hasPrev
               ? "gray"
               : delta > 0
@@ -1074,28 +1137,16 @@
                   ? "green"
                   : "gray",
             hint: hasPrev
-              ? `对比 ${formatVersion(summary.prev_version_key)}`
+              ? `较 ${formatVersion(summary.prev_version_key)} ${formatDeltaPct(summary.delta_total_pct)}`
               : "暂无上期版本",
-          },
-          {
-            label: "新增 SKU",
-            value: hasPrev ? summary.new_sku_count : "—",
-            tone: "blue",
-            hint: "上期无、本期有",
-          },
-          {
-            label: "断货 / 消失",
-            value: hasPrev ? summary.removed_sku_count : "—",
-            tone: "gray",
-            hint: "上期有、本期无",
           },
         ];
       },
       detailFields: (item) => [
         { label: "卷烟编码", value: formatText(item.code), mono: true },
         {
-          label: "总可用数（箱）",
-          value: formatQty(item.qty),
+          label: `总可用数（${inventoryUnitLabel()}）`,
+          value: formatInventoryQty(item.qty),
         },
         { label: "卷烟名称", value: formatText(item.name), wide: true },
         {
@@ -1107,19 +1158,19 @@
         },
         { label: "库存占比", value: formatShare(item.share_pct) },
         {
-          label: "上期库存",
+          label: `上期库存（${inventoryUnitLabel()}）`,
           value: item.has_prev
             ? item.is_new
               ? "上期无"
-              : formatQty(item.prev_qty)
+              : formatInventoryQty(item.prev_qty)
             : "暂无上期版本",
         },
         {
-          label: "变化量（箱）",
+          label: `变化量（${inventoryUnitLabel()}）`,
           value: item.is_new
             ? "新增"
             : item.has_prev
-              ? formatSignedQty(item.delta)
+              ? formatInventorySignedQty(item.delta)
               : "—",
         },
         {
@@ -1309,41 +1360,38 @@
           filterKey: "status",
         },
       ],
-      summaryCards: (summary) => [
-        {
-          label: "SKU 数量",
-          value: summary.sku_count ?? summary.total_rows,
-          tone: "",
-          hint: "含待审核异常",
-        },
-        {
-          label: "当月零售均价",
-          value: formatPrice(summary.avg_market_retail_price),
-          tone: "blue",
-          hint: "元/条",
-        },
-        {
-          label: "平均批零价差",
-          value: formatSignedPrice(summary.avg_retail_wholesale_diff),
-          tone:
-            Number(summary.avg_retail_wholesale_diff) < 0
-              ? "red"
-              : "green",
-          hint: "零售均价-批发均价",
-        },
-        {
-          label: "倒挂 SKU",
-          value: summary.inversion_count,
-          tone: "red",
-          hint: "流通价低于批发价",
-        },
-        {
-          label: "溢价 SKU",
-          value: summary.premium_count,
-          tone: "green",
-          hint: "流通价高于批发价",
-        },
-      ],
+      summaryCards: (summary) => {
+        const total = Number(summary.total_rows || 0);
+        const pending = Number(summary.pending_rows || 0);
+        const inversion = Number(summary.inversion_count || 0);
+        const premium = Number(summary.premium_count || 0);
+        return [
+          {
+            label: "总商品数",
+            value: total,
+            tone: "",
+            hint: "当前版本全部商品",
+          },
+          {
+            label: "待审核异常",
+            value: pending,
+            tone: "red",
+            hint: `占比 ${formatRatio(pending, total)}`,
+          },
+          {
+            label: "倒挂商品数",
+            value: inversion,
+            tone: "red",
+            hint: `占比 ${formatRatio(inversion, total)}`,
+          },
+          {
+            label: "溢价商品数",
+            value: premium,
+            tone: "green",
+            hint: `占比 ${formatRatio(premium, total)}`,
+          },
+        ];
+      },
       detailFields: (item) => [
         { label: "工业企业", value: formatText(item.manufacturer) },
         { label: "卷烟条码", value: formatText(item.barcode), mono: true },
@@ -1420,6 +1468,7 @@
     filters: {},
     sort: { field: "row_no", order: "asc" },
     selection: new Set(),
+    inventoryUnit: "box",
   };
 
   const settingsState = {
@@ -1471,6 +1520,7 @@
     readOnly: false,
     mode: "draft",
     currentSmallVersion: null,
+    viewingSmallVersion: false,
     dirty: false,
     saving: false,
     tab: "nurture",
@@ -1612,6 +1662,10 @@
     reasonBar: $("reasonBar"),
     searchInput: $("searchInput"),
     resetFilters: $("resetFilters"),
+    inventoryUnitSwitch: $("inventoryUnitSwitch"),
+    inventoryUnitButtons: Array.from(
+      document.querySelectorAll("[data-inventory-unit]")
+    ),
     batchBar: $("batchBar"),
     batchSelectionInfo: $("batchSelectionInfo"),
     batchSelectAll: $("batchSelectAll"),
@@ -1968,9 +2022,13 @@
       if (!key || keys.has(key)) {
         continue;
       }
+      const columnLabel =
+        typeof column.label === "function"
+          ? column.label()
+          : column.label;
       defs.push({
         key,
-        label: column.label,
+        label: columnLabel,
         kind: "combo",
         optionField: column.key,
         valueField: column.key,
@@ -2028,12 +2086,22 @@
       els.versionSection.classList.add("hidden");
       els.exportBtn.classList.add("hidden");
       els.settingsButton.classList.remove("active");
+      els.inventoryUnitSwitch.classList.add("hidden");
       document.title = "版本中心 · 数据管理";
       setUploading(false);
       return;
     }
     els.centerView.classList.add("hidden");
     const isPoints = state.module === "points";
+    els.inventoryUnitSwitch.classList.toggle(
+      "hidden",
+      state.module !== "inventory"
+    );
+    for (const button of els.inventoryUnitButtons) {
+      const active = button.dataset.inventoryUnit === state.inventoryUnit;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    }
     els.searchInput.placeholder = config().searchPlaceholder;
     els.fileInput.accept = (
       config().fileExtensions || [".xlsx"]
@@ -2053,6 +2121,32 @@
     }
     document.title = `${config().label} · 数据管理`;
     setUploading(false);
+  }
+
+  function setInventoryUnit(unit) {
+    if (unit !== "box" && unit !== "carton") {
+      return;
+    }
+    if (state.inventoryUnit === unit) {
+      return;
+    }
+    state.inventoryUnit = unit;
+    for (const button of els.inventoryUnitButtons) {
+      const active = button.dataset.inventoryUnit === unit;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    if (state.module !== "inventory") {
+      return;
+    }
+    renderTableHead();
+    refreshFilterMarks();
+    if (state.summary) {
+      renderSummary(state.summary);
+    }
+    if (state.pageItems && state.pageItems.length) {
+      renderTable(state.pageItems);
+    }
   }
 
   function renderTableHead() {
@@ -2075,14 +2169,18 @@
       }
 
       const filterKey = column.filterKey || column.key;
+      const columnLabel =
+        typeof column.label === "function"
+          ? column.label()
+          : column.label;
       const label = document.createElement("button");
       label.type = "button";
       label.className = "th-label th-label-btn";
-      label.textContent = column.label;
+      label.textContent = columnLabel;
       if (filterKey) {
         th.dataset.filterKey = filterKey;
-        label.title = `筛选${column.label}`;
-        label.setAttribute("aria-label", `筛选${column.label}`);
+        label.title = `筛选${columnLabel}`;
+        label.setAttribute("aria-label", `筛选${columnLabel}`);
         label.addEventListener("click", (event) => {
           event.stopPropagation();
           openFilterPopover(filterKey, label);
@@ -2102,7 +2200,7 @@
         sortButton.className = "sort-btn";
         sortButton.textContent = "⇅";
         sortButton.title = "点击切换排序";
-        sortButton.setAttribute("aria-label", `按${column.label}排序`);
+        sortButton.setAttribute("aria-label", `按${columnLabel}排序`);
         sortButton.addEventListener("click", (event) => {
           event.stopPropagation();
           changeSort(column.sort);
@@ -3722,6 +3820,17 @@
         hint.textContent = card.hint;
 
         element.append(label, value, hint);
+        if (Array.isArray(card.lines) && card.lines.length) {
+          const breakdown = document.createElement("div");
+          breakdown.className = "summary-breakdown";
+          for (const line of card.lines) {
+            const item = document.createElement("span");
+            item.className = "summary-breakdown-line";
+            item.textContent = line;
+            breakdown.append(item);
+          }
+          element.append(breakdown);
+        }
         return element;
       })
     );
@@ -6387,6 +6496,58 @@
     }
   }
 
+  function escapeFormulaPattern(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+
+  function formulaMetadataMaps() {
+    const variables = (formulaState.metadata?.variables || []).map(
+      (item) => ({ internal: item.name, display: item.label })
+    );
+    const functions = (formulaState.metadata?.functions || []).map(
+      (item) => ({ internal: item.name, display: item.label })
+    );
+    return { variables, functions };
+  }
+
+  function formulaToDisplay(expression) {
+    let text = String(expression || "");
+    const { variables, functions } = formulaMetadataMaps();
+    const sortedFunctions = [...functions].sort(
+      (left, right) => right.internal.length - left.internal.length
+    );
+    for (const item of sortedFunctions) {
+      const pattern = new RegExp(
+        `\\b${escapeFormulaPattern(item.internal)}\\b(?=\\s*\\()`,
+        "g"
+      );
+      text = text.replace(pattern, item.display);
+    }
+    const sortedVariables = [...variables].sort(
+      (left, right) => right.internal.length - left.internal.length
+    );
+    for (const item of sortedVariables) {
+      const pattern = new RegExp(
+        `\\b${escapeFormulaPattern(item.internal)}\\b`,
+        "g"
+      );
+      text = text.replace(pattern, item.display);
+    }
+    return text;
+  }
+
+  function formulaFromDisplay(display) {
+    let text = String(display || "");
+    const { variables, functions } = formulaMetadataMaps();
+    const pairs = [...functions, ...variables]
+      .filter((item) => item.display && item.internal)
+      .sort((left, right) => right.display.length - left.display.length);
+    for (const item of pairs) {
+      text = text.split(item.display).join(item.internal);
+    }
+    return text;
+  }
+
   function insertFormulaToken(input, token) {
     const value = input.value;
     const start = input.selectionStart ?? value.length;
@@ -6455,10 +6616,10 @@
         const input = document.createElement("input");
         input.type = "text";
         input.className = "formula-input";
-        input.value = draft[key] || "";
+        input.value = formulaToDisplay(draft[key] || "");
         input.setAttribute("aria-label", `${field.label || key}公式`);
         input.addEventListener("input", () => {
-          formulaState.draft[key] = input.value;
+          formulaState.draft[key] = formulaFromDisplay(input.value);
           updateFormulaState();
         });
         row.append(input);
@@ -6476,9 +6637,9 @@
           ? variables.filter((variable) => allowed.has(variable.name))
           : variables;
         for (const variable of formulaVariables) {
-          const button = formulaTokenButton(variable.label, variable.name);
+          const button = formulaTokenButton(variable.label, variable.label);
           button.addEventListener("click", () =>
-            insertFormulaToken(input, variable.name)
+            insertFormulaToken(input, variable.label)
           );
           variableGroup.append(button);
         }
@@ -6504,9 +6665,10 @@
         functionGroup.className = "formula-token-group";
         functionGroup.append(document.createTextNode("函数"));
         for (const fn of functions) {
-          const button = formulaTokenButton(fn.label, fn.template);
+          const token = `${fn.label}(`;
+          const button = formulaTokenButton(fn.label, token);
           button.addEventListener("click", () =>
-            insertFormulaToken(input, fn.template)
+            insertFormulaToken(input, token)
           );
           functionGroup.append(button);
         }
@@ -7062,6 +7224,7 @@
     pointsState.readOnly = false;
     pointsState.mode = "draft";
     pointsState.currentSmallVersion = null;
+    pointsState.viewingSmallVersion = false;
     pointsState.dirty = false;
     pointsState.page = 1;
     pointsState.tab = "nurture";
@@ -7332,6 +7495,7 @@
     pointsState.entries = detail.entries || [];
     pointsState.mode = detail.mode;
     pointsState.currentSmallVersion = detail.current_small_version || null;
+    pointsState.viewingSmallVersion = false;
     pointsState.readOnly =
       !detail.is_latest ||
       detail.mode === "history" ||
@@ -8168,56 +8332,39 @@
 
   function updatePointsSummary() {
     const entries = pointsState.entries || [];
-    const enabled = entries.filter((entry) => entry.is_enabled);
+    const total = entries.length;
+    const inversion = entries.filter(
+      (entry) =>
+        entry.spread !== null &&
+        entry.spread !== undefined &&
+        Number(entry.spread) < 0
+    ).length;
+    const enabled = entries.filter((entry) => entry.is_enabled).length;
+    const manual = entries.filter((entry) => entry.is_manual).length;
     const cards = [
       {
-        label: "品规总数",
-        value: entries.length,
+        label: "总商品数",
+        value: total,
         tone: "",
-        hint: "当前大版本全部品规",
+        hint: "当前大版本全部商品",
       },
       {
-        label: "倒挂品规",
-        value: entries.filter(
-          (entry) => entry.spread !== null && entry.spread < 0
-        ).length,
+        label: "倒挂商品数",
+        value: inversion,
         tone: "red",
-        hint: "流通价差为负",
+        hint: `占比 ${formatRatio(inversion, total)}`,
       },
       {
-        label: "启用商品",
-        value: enabled.length,
+        label: "启用商品数",
+        value: enabled,
         tone: "blue",
-        hint: "计入积分合计",
+        hint: `占比 ${formatRatio(enabled, total)}`,
       },
       {
-        label: "启用测算积分",
-        value: formatPoints(
-          enabled.reduce(
-            (sum, entry) =>
-              sum + Number(entry.estimated_points || 0),
-            0
-          )
-        ),
-        tone: "blue",
-        hint: "仅统计已启用商品",
-      },
-      {
-        label: "启用本期积分",
-        value: formatPoints(
-          enabled.reduce(
-            (sum, entry) => sum + Number(entry.current_points || 0),
-            0
-          )
-        ),
+        label: "人工赋分商品数",
+        value: manual,
         tone: "green",
-        hint: "仅统计已启用商品",
-      },
-      {
-        label: "小版本数",
-        value: (pointsState.detail?.small_versions || []).length,
-        tone: "gray",
-        hint: "当天重复保存只算一个",
+        hint: `占比 ${formatRatio(manual, total)}`,
       },
     ];
 
@@ -8272,7 +8419,7 @@
     els.pointsBatchClass.disabled = readOnly;
     els.pointsBackToDraft.classList.toggle(
       "hidden",
-      !(readOnly && pointsState.detail?.is_latest)
+      !(pointsState.detail?.is_latest && pointsState.viewingSmallVersion)
     );
     els.exportBtn.disabled =
       pointsState.tab === "incentive"
@@ -8301,6 +8448,7 @@
       if (
         activeId === small.id &&
         (pointsState.mode === "today" ||
+          pointsState.mode === "saved" ||
           pointsState.mode === "history")
       ) {
         button.classList.add("active");
@@ -8343,19 +8491,54 @@
       if (state.module !== "points") {
         return;
       }
+      const smallDate = data.small_version.version_date;
+      const targetWeek =
+        pointsState.weekCycles.find(
+          (week) => week.period_end === smallDate
+        ) ||
+        pointsState.weekCycles.find(
+          (week) =>
+            data.small_version.cycle_id !== null &&
+            data.small_version.cycle_id !== undefined &&
+            Number(week.id) === Number(data.small_version.cycle_id)
+        ) ||
+        pointsState.weekCycles.find(
+          (week) =>
+            week.period_start <= smallDate &&
+            smallDate <= week.period_end
+        );
+      const editable = Boolean(
+        (pointsState.detail?.is_latest || data.is_latest) && targetWeek
+      );
       pointsState.entries = data.entries || [];
       pointsState.filtered = [];
       pointsState.selection.clear();
       pointsState.dirty = false;
-      pointsState.readOnly = true;
-      pointsState.mode = "history";
+      pointsState.readOnly = !editable;
+      pointsState.mode = editable
+        ? smallDate === todayValue()
+          ? "today"
+          : "saved"
+        : "history";
       pointsState.currentSmallVersion = data.small_version;
+      pointsState.viewingSmallVersion = true;
       pointsState.page = 1;
+      if (editable && targetWeek) {
+        pointsState.cycleId = targetWeek.id;
+        els.pointsCycleSelect.value = String(targetWeek.id);
+      }
       els.versionTitle.textContent =
         `培育商品积分 ${data.version.version_key}`;
-      els.versionMeta.textContent =
-        `历史小版本 ${data.small_version.version_date} · ` +
-        `第 ${data.small_version.revision} 次保存 · 只读`;
+      if (editable) {
+        updatePointsHeader();
+        els.versionMeta.textContent +=
+          ` · 正在编辑小版本 ${smallDate}` +
+          `（第 ${data.small_version.revision} 次保存）`;
+      } else {
+        els.versionMeta.textContent =
+          `历史小版本 ${smallDate} · ` +
+          `第 ${data.small_version.revision} 次保存 · 只读`;
+      }
       els.exportBtn.disabled = false;
       renderPointsFilters();
       computePointsFiltered();
@@ -8576,7 +8759,7 @@
     }
     let url = `/api/product-points/versions/${pointsState.activeVersionId}/export`;
     if (
-      pointsState.mode === "history" &&
+      (pointsState.mode === "history" || pointsState.viewingSmallVersion) &&
       pointsState.currentSmallVersion
     ) {
       url += `?small_version_id=${pointsState.currentSmallVersion.id}`;
@@ -9085,59 +9268,39 @@
 
   function updateIncentiveSummary() {
     const entries = incentiveState.entries || [];
-    const enabled = entries.filter((entry) => entry.is_enabled);
+    const total = entries.length;
+    const premium = entries.filter(
+      (entry) =>
+        entry.spread !== null &&
+        entry.spread !== undefined &&
+        Number(entry.spread) > 0
+    ).length;
+    const enabled = entries.filter((entry) => entry.is_enabled).length;
+    const manual = entries.filter((entry) => entry.is_manual).length;
     const cards = [
       {
-        label: "激励品规",
-        value: entries.length,
+        label: "总商品数",
+        value: total,
         tone: "",
-        hint: "平价 + 溢价商品",
+        hint: "当前激励期全部商品",
       },
       {
-        label: "启用商品",
-        value: enabled.length,
-        tone: "blue",
-        hint: "计入积分合计",
-      },
-      {
-        label: "启用顺价积分",
-        value: formatPoints(
-          enabled.reduce(
-            (sum, entry) => sum + Number(entry.spread_points || 0),
-            0
-          )
-        ),
-        tone: "blue",
-        hint: "仅统计已启用商品",
-      },
-      {
-        label: "启用测算积分",
-        value: formatPoints(
-          enabled.reduce(
-            (sum, entry) =>
-              sum + Number(entry.estimated_points || 0),
-            0
-          )
-        ),
-        tone: "blue",
-        hint: "仅统计已启用商品",
-      },
-      {
-        label: "启用本期积分",
-        value: formatPoints(
-          enabled.reduce(
-            (sum, entry) => sum + Number(entry.current_points || 0),
-            0
-          )
-        ),
+        label: "溢价商品数",
+        value: premium,
         tone: "green",
-        hint: "仅统计已启用商品",
+        hint: `占比 ${formatRatio(premium, total)}`,
       },
       {
-        label: "激励期数",
-        value: (incentiveState.detail?.periods || []).length,
-        tone: "gray",
-        hint: "对应培育小版本",
+        label: "启用商品数",
+        value: enabled,
+        tone: "blue",
+        hint: `占比 ${formatRatio(enabled, total)}`,
+      },
+      {
+        label: "人工赋分商品数",
+        value: manual,
+        tone: "red",
+        hint: `占比 ${formatRatio(manual, total)}`,
       },
     ];
 
@@ -9541,6 +9704,11 @@
     });
 
     els.resetFilters.addEventListener("click", () => resetFilters(true));
+    for (const button of els.inventoryUnitButtons) {
+      button.addEventListener("click", () => {
+        setInventoryUnit(button.dataset.inventoryUnit);
+      });
+    }
 
     els.prevPage.addEventListener("click", () => {
       if (state.page > 1) {

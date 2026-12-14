@@ -116,6 +116,7 @@ class InventoryStorageTests(unittest.TestCase):
         self.assertAlmostEqual(summary["delta_total"], 0)
         self.assertEqual(summary["new_sku_count"], 1)
         self.assertEqual(summary["removed_sku_count"], 1)
+        self.assertEqual(summary["in_stock_count"], 2)
 
     def test_history(self) -> None:
         self._seed("2026-12-01", [stock_row("021000001", "云烟(紫)", 100)])

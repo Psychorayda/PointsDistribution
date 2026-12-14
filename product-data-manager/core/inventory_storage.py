@@ -483,6 +483,13 @@ class InventoryStorage:
                 """,
                 (version_id,),
             ).fetchall()
+            in_stock_count = connection.execute(
+                """
+                SELECT COUNT(*) AS count FROM inventory_records
+                WHERE version_id = ? AND qty > 0
+                """,
+                (version_id,),
+            ).fetchone()["count"]
 
         reason_counter: Counter[str] = Counter()
         for row in pending_reasons:
@@ -514,6 +521,7 @@ class InventoryStorage:
             "removed_sku_count": (
                 len(prev_codes - current_codes) if previous else 0
             ),
+            "in_stock_count": int(in_stock_count or 0),
             "reason_counts": [
                 {"reason": reason, "count": count}
                 for reason, count in reason_counter.most_common()

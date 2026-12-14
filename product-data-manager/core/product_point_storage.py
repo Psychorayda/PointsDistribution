@@ -593,11 +593,16 @@ class ProductPointStorage:
             raise NotFoundError(
                 f"商品积分小版本 {small_version_id} 不存在"
             )
+        with self._connection() as connection:
+            latest_key = connection.execute(
+                "SELECT MAX(version_key) AS key FROM product_point_versions"
+            ).fetchone()["key"]
         entries = self._entries_for_small(small_version_id)
         version = self.get_version(int(row["version_id"]))
         return {
             "small_version": dict(row),
             "version": version,
+            "is_latest": str(row["version_key"]) == str(latest_key or ""),
             "entries": entries,
             "summary": self._summarize(version, entries, 0),
         }
