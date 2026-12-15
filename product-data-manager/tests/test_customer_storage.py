@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 
 from openpyxl import Workbook
 
+from core.archive_storage import ArchiveStorage
 from core.cleaner import VALUABLE_FIELDS, clean_file
 from core.customer_cleaner import CUSTOMER_FIELDS, clean_customer_file
 from core.customer_storage import CustomerStorage
@@ -232,6 +234,58 @@ class CustomerStorageTests(unittest.TestCase):
         self.assertEqual(len(summary["districts"]), 2)
         self.assertEqual(summary["tiers"][0]["tier_value"], 28)
         self.assertEqual(summary["business_types"][0]["name"], "便利店")
+
+    def test_summary_uses_current_archive_version_customers(self) -> None:
+        ArchiveStorage(self.db_path)
+        version = self._seed(
+            [
+                customer_row("341602120024", "积分客户甲", available=800),
+                customer_row("341621115668", "积分客户乙", available=0),
+            ]
+        )
+        with sqlite3.connect(self.db_path) as connection:
+            connection.execute(
+                """
+                INSERT INTO archive_versions (
+                    version_key, source_filename, uploaded_at,
+                    total_rows, normal_rows, pending_rows,
+                    cleared_rows, market_dept_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "20261208090000",
+                    "客户档案20261208090000.xlsx",
+                    "2026-12-08 09:00:00",
+                    100,
+                    100,
+                    0,
+                    0,
+                    1,
+                ),
+            )
+            connection.execute(
+                """
+                INSERT INTO archive_versions (
+                    version_key, source_filename, uploaded_at,
+                    total_rows, normal_rows, pending_rows,
+                    cleared_rows, market_dept_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    "20261208151203",
+                    "客户档案20261208151203.xlsx",
+                    "2026-12-08 15:12:03",
+                    300,
+                    300,
+                    0,
+                    0,
+                    1,
+                ),
+            )
+        summary = self.storage.get_summary(version["id"])
+        self.assertEqual(summary["archive_total_rows"], 300)
+        self.assertEqual(summary["archive_version_key"], "20261208151203")
+        self.assertEqual(summary["credit_customer_count"], 1)
 
     def test_delete_version_cascades(self) -> None:
         version = self._seed([customer_row("341602120024", "测试客户甲")])

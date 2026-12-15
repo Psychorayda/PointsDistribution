@@ -1596,7 +1596,9 @@ class ProductPointStorage:
             detail["mode"] = (
                 "today" if today == date.today().isoformat() else "saved"
             )
-            detail["entries"] = self._entries_for_small(small_version_id)
+            detail["entries"] = self._decorate_entries(
+                version_id, self._entries_for_small(small_version_id)
+            )
             detail["summary"] = self._summarize(
                 version, detail["entries"], len(detail["small_versions"])
             )

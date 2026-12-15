@@ -4166,6 +4166,7 @@ body.is-row-dragging * {
 .estimate-dirty { padding:3px 8px; border-radius:999px; background:var(--amber-soft); color:var(--amber); font-size:10.5px; font-weight:600; }
 .estimate-summary { grid-template-columns:repeat(6,minmax(0,1fr)); }
 .estimate-empty { padding:28px 20px; border:1px dashed var(--line-strong); border-radius:var(--radius); background:var(--panel); text-align:center; }
+.estimate-empty.is-standalone { padding:0; border:none; border-radius:0; background:transparent; }
 .estimate-empty h3 { margin:0 0 6px; font-size:15px; }
 .estimate-empty p { margin:0 0 12px; color:var(--muted); font-size:12px; line-height:1.7; }
 .estimate-empty ul { display:inline-block; margin:0 0 12px; padding-left:18px; color:var(--muted); font-size:11.5px; line-height:1.8; text-align:left; }
@@ -4365,7 +4366,11 @@ tr.row-missing td { background: #fffcf5; }
 .estimate-empty-cycle { display:inline-flex; align-items:center; gap:8px; margin-bottom:14px; padding:6px 10px; border:1px solid var(--line); border-radius:8px; background:#f8fafc; color:#344054; font-size:11.5px; }
 .estimate-empty-cycle-label { color:var(--muted); }
 .estimate-check-list { display:flex; flex-direction:column; gap:8px; margin-bottom:16px; }
+.estimate-check-list-standalone { width:100%; max-width:640px; margin:0 auto; text-align:left; }
 .estimate-check-item { display:flex; align-items:center; gap:10px; padding:10px 12px; border:1px solid var(--line); border-radius:10px; background:#fff; }
+.estimate-check-item.is-link { width:100%; font:inherit; color:inherit; text-align:left; cursor:pointer; transition:box-shadow .15s, transform .15s, border-color .15s; }
+.estimate-check-item.is-link:hover { transform:translateY(-1px); box-shadow:0 4px 12px rgba(16,24,40,.08); }
+.estimate-check-go { flex:0 0 auto; color:#98a2b3; font-size:16px; line-height:1; }
 .estimate-check-item.is-ready { border-color:#abefc6; background:#f6fef9; }
 .estimate-check-item.is-missing { border-color:#fedf89; background:#fffcf5; }
 .estimate-check-mark { display:grid; width:20px; height:20px; flex:0 0 auto; place-items:center; border-radius:50%; font-size:11px; font-weight:700; }
@@ -4382,21 +4387,53 @@ tr.row-missing td { background: #fffcf5; }
 .estimate-empty-footer-hint { color:var(--muted); font-size:11px; }
 
 /* ---------- classification conflict / reversal ---------- */
-.points-class-cell { display:flex; flex-direction:column; gap:5px; align-items:flex-start; min-width:128px; }
-.class-state-tag { display:inline-flex; align-items:center; gap:4px; padding:1px 8px; border-radius:999px; font-size:10.5px; font-weight:700; white-space:nowrap; }
-.class-state-tag.is-natural { background:#f2f4f7; color:#475467; }
-.class-state-tag.is-reversed { background:#ede9fe; color:#5b21b6; }
-.class-state-tag.is-conflict { background:#fee4e2; color:#b42318; }
+.points-class-cell { display:flex; flex-direction:column; gap:4px; align-items:center; min-width:128px; }
+.class-state-tag { display:inline-flex; align-items:center; justify-content:center; gap:4px; padding:2px 10px; border:1px solid transparent; border-radius:999px; font-size:10.5px; font-weight:700; white-space:nowrap; cursor:pointer; transition:background .15s, border-color .15s, color .15s; }
+.class-state-tag:disabled { cursor:not-allowed; opacity:.55; }
+.class-state-tag.is-natural { background:#ecfdf3; color:#067647; border-color:#abefc6; }
+.class-state-tag.is-natural:hover:not(:disabled) { background:#dcfae6; }
+.class-state-tag.is-neutral { background:#f2f4f7; color:#475467; border-color:#e4e7ec; }
+.class-state-tag.is-neutral:hover:not(:disabled) { background:#e9edf3; }
+.class-state-tag.is-manual { background:#fee4e2; color:#b42318; border-color:#fecdca; }
+.class-state-tag.is-manual:hover:not(:disabled) { background:#fdd8d5; }
+.class-state-tag.is-conflict { background:#fee4e2; color:#b42318; border-color:#fda29b; }
+.class-state-tag.is-conflict:hover:not(:disabled) { background:#fdd8d5; }
 .class-reverse-btn { padding:2px 8px; border:1px solid var(--line-strong); border-radius:6px; background:#fff; color:#344054; font-size:10.5px; line-height:1.5; cursor:pointer; }
 .class-reverse-btn:hover { border-color:#84adff; color:var(--blue-dark); background:#f8fbff; }
 .class-reverse-btn.is-conflict { border-color:#fda29b; color:#b42318; background:#fff6f5; }
 .class-reverse-btn.is-reversed { border-color:#c4b5fd; color:#5b21b6; background:#faf8ff; }
-.class-reverse-actions { display:flex; gap:4px; flex-wrap:wrap; }
-tr.is-reversed-row td { background:#faf8ff; box-shadow:inset 2px 0 0 #7c3aed; }
-tr.is-conflict-row td { background:#fff6f5; box-shadow:inset 2px 0 0 #d92d20; }
-tr.is-highlighted-row td { animation:classHighlight 1.8s ease-out; }
-tr.is-conflict-row.is-highlighted-row td { background:#ffeceb; }
+.class-reverse-actions { display:flex; gap:4px; flex-wrap:wrap; justify-content:center; }
+.points-table tbody tr.is-reversed-row:not(.has-priority) > td { background:#fff8f7; }
+.points-table tbody tr.is-reversed-row > td:first-child { box-shadow:inset 3px 0 0 #f04438; }
+.points-table tbody tr.is-conflict-row:not(.has-priority) > td { background:#fff6f5; }
+.points-table tbody tr.is-conflict-row > td:first-child { box-shadow:inset 3px 0 0 #d92d20; }
+tr.is-highlighted-row > td { animation:classHighlight 1.8s ease-out; }
+tr.is-conflict-row.is-highlighted-row > td { background:#ffeceb; }
 @keyframes classHighlight { 0% { background:#fef3c7; } 100% { background:inherit; } }
+
+/* ---------- table value alignment ---------- */
+tbody td,
+tbody td.num,
+tbody td.col-price,
+#dataTable tbody td.col-price,
+.points-table tbody td.points-num,
+.points-table tbody td.points-flag,
+.estimate-table tbody td,
+.estimate-table tbody td.num,
+.estimate-matrix tbody td,
+.estimate-matrix tfoot td,
+.estimate-matrix td.sticky-col,
+.estimate-tier-cell,
+.settings-table tbody td {
+  text-align: center !important;
+}
+.estimate-tier-cell {
+  align-items: center;
+  padding-left: 0;
+}
+.points-table input[type="number"] {
+  text-align: center;
+}
 
 @media (max-width: 720px) {
   .record-fields, .price-editor-grid { grid-template-columns:minmax(0,1fr); }

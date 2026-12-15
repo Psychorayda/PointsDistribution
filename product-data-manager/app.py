@@ -284,6 +284,9 @@ class ClassOverridePayload(BaseModel):
     barcode: str
     target: str
     origin: str = "manual"
+    cycle_id: int | None = None
+    version_date: str | None = None
+    base_revision: int | None = None
 
 
 class EstimateProductPayload(BaseModel):
@@ -1747,6 +1750,71 @@ def get_incentive_point_previous_plan(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+def _persist_points_after_class_change(
+    version_id: int,
+    *,
+    cycle_id: int | None = None,
+    version_date: str | None = None,
+    base_revision: int | None = None,
+) -> dict:
+    resolved_date = version_date
+    if cycle_id is not None:
+        small_cycle = version_center_store.get_cycle(cycle_id)
+        if small_cycle["level"] != "week":
+            raise VersionCenterError("商品积分小版本必须选择周度周期")
+        parent_id = small_cycle.get("parent_id")
+        if parent_id is None:
+            raise VersionCenterError("周度周期缺少所属月度大版本")
+        big_version = product_point_store.get_version(version_id)
+        if big_version.get("cycle_id") is None:
+            version_center_store.attach_version(
+                "product_point", version_id, int(parent_id)
+            )
+        elif big_version.get("cycle_id") != parent_id:
+            raise VersionCenterError(
+                "所选周度小版本不属于该商品积分大版本所在的月份"
+            )
+        version_center_store.assert_upload_allowed(
+            "product_point_small", cycle_id
+        )
+        resolved_date = small_cycle["period_end"]
+    if resolved_date is None:
+        detail = product_point_store.get_version_detail(version_id)
+        current_small = detail.get("current_small_version")
+        resolved_date = (
+            str(current_small["version_date"])
+            if current_small is not None
+            else date.today().isoformat()
+        )
+    result = product_point_store.save_version(
+        version_id,
+        [],
+        base_revision=base_revision,
+        version_date=resolved_date,
+    )
+    small = result.get("current_small_version")
+    if small:
+        if cycle_id is not None:
+            version_center_store.attach_version(
+                "product_point_small", int(small["id"]), cycle_id
+            )
+        else:
+            try:
+                version_center_store.resolve_cycle_for_version(
+                    "product_point_small", int(small["id"])
+                )
+            except Exception:  # noqa: BLE001 - 自动归档失败不影响保存结果
+                pass
+        try:
+            incentive_point_store.ensure_for_nurture_small_version(
+                int(small["id"])
+            )
+        except Exception as exc:  # noqa: BLE001 - 激励生成失败需提示
+            result["incentive_error"] = str(exc)
+    result["resolved_version_date"] = resolved_date
+    return result
+
+
 @app.post("/api/product-points/versions/{version_id}/overrides")
 def set_product_point_override(
     version_id: int, payload: ClassOverridePayload
@@ -1756,21 +1824,53 @@ def set_product_point_override(
             version_id, payload.barcode, payload.target, payload.origin
         )
         incentive_point_store.sync_with_nurture(version_id)
+        saved = _persist_points_after_class_change(
+            version_id,
+            cycle_id=payload.cycle_id,
+            version_date=payload.version_date,
+            base_revision=payload.base_revision,
+        )
+        result["saved"] = saved
         return result
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProductPointConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except VersionDependencyError as exc:
+        raise _dependency_http_error(exc) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ProductPointError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.delete("/api/product-points/versions/{version_id}/overrides/{barcode}")
-def clear_product_point_override(version_id: int, barcode: str) -> dict:
+def clear_product_point_override(
+    version_id: int,
+    barcode: str,
+    cycle_id: int | None = None,
+    version_date: str | None = None,
+    base_revision: int | None = None,
+) -> dict:
     try:
         result = product_point_store.clear_class_override(version_id, barcode)
         incentive_point_store.sync_with_nurture(version_id)
+        saved = _persist_points_after_class_change(
+            version_id,
+            cycle_id=cycle_id,
+            version_date=version_date,
+            base_revision=base_revision,
+        )
+        result["saved"] = saved
         return result
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProductPointConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except VersionDependencyError as exc:
+        raise _dependency_http_error(exc) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except ProductPointError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

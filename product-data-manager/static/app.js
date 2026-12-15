@@ -63,7 +63,7 @@
     const number = Number(value);
     return Number.isNaN(number)
       ? String(value)
-      : number.toLocaleString("zh-CN");
+      : number.toLocaleString("zh-CN", { useGrouping: false });
   };
 
   const formatQty = (value) => {
@@ -73,7 +73,10 @@
     const number = Number(value);
     return Number.isNaN(number)
       ? String(value)
-      : number.toLocaleString("zh-CN", { maximumFractionDigits: 6 });
+      : number.toLocaleString("zh-CN", {
+          maximumFractionDigits: 6,
+          useGrouping: false,
+        });
   };
 
   const formatSignedQty = (value) => {
@@ -87,7 +90,10 @@
     const sign = number > 0 ? "+" : "";
     return (
       sign +
-      number.toLocaleString("zh-CN", { maximumFractionDigits: 6 })
+      number.toLocaleString("zh-CN", {
+        maximumFractionDigits: 6,
+        useGrouping: false,
+      })
     );
   };
 
@@ -165,6 +171,7 @@
     return converted.toLocaleString("zh-CN", {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
+      useGrouping: false,
     });
   };
 
@@ -179,6 +186,7 @@
       converted.toLocaleString("zh-CN", {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
+        useGrouping: false,
       })
     );
   };
@@ -204,6 +212,15 @@
   const FLAG_FILTER_OPTIONS = [
     { value: "true", label: "是" },
     { value: "false", label: "否" },
+  ];
+
+  const CLASS_STATE_FILTER_OPTIONS = [
+    { value: "natural_nurture", label: "自然培育" },
+    { value: "natural_incentive", label: "自然激励" },
+    { value: "manual_nurture", label: "人工培育" },
+    { value: "manual_incentive", label: "人工激励" },
+    { value: "natural_compat", label: "自然兼容" },
+    { value: "conflict", label: "沿用冲突" },
   ];
 
   const MODULE_CONFIGS = {
@@ -574,12 +591,16 @@
         const total = Number(summary.total_rows || 0);
         const pending = Number(summary.pending_rows || 0);
         const creditCustomers = Number(summary.credit_customer_count || 0);
+        const archiveTotal = Number(summary.archive_total_rows || 0);
         return [
           {
             label: "积分客户数",
             value: creditCustomers,
             tone: "",
-            hint: `占比总客户数 ${formatRatio(creditCustomers, total)}`,
+            hint: `占比客户档案当前版本总客户数 ${formatRatio(
+              creditCustomers,
+              archiveTotal
+            )}`,
           },
           {
             label: "待审核异常",
@@ -4785,7 +4806,8 @@
       key: "class_state",
       label: "分类状态",
       className: "points-class-col",
-      noFilter: true,
+      filterKind: "static",
+      filterOptions: CLASS_STATE_FILTER_OPTIONS,
     },
   ];
 
@@ -4858,7 +4880,8 @@
       key: "class_state",
       label: "分类状态",
       className: "points-class-col",
-      noFilter: true,
+      filterKind: "static",
+      filterOptions: CLASS_STATE_FILTER_OPTIONS,
     },
   ];
 
@@ -4920,6 +4943,9 @@
   }
 
   function filterValueMatchesEntry(entry, field, value, context) {
+    if (field === "class_state") {
+      return classificationStateOf(entry, context).value === value;
+    }
     if (field === "spread") {
       const spread = entry.spread;
       if (value === "inversion") {
@@ -8070,7 +8096,13 @@
     if (tab === "incentive") {
       await loadIncentiveVersionData(pointsState.activeVersionId);
     } else {
-      await loadNurtureVersionData(pointsState.activeVersionId);
+      const week = pointsState.weekCycles.find(
+        (item) => item.id === pointsState.cycleId
+      );
+      await loadNurtureVersionData(
+        pointsState.activeVersionId,
+        options.baseDate || week?.period_end || null
+      );
     }
     renderNavTrail();
   }
@@ -8845,6 +8877,52 @@
     return module === "incentive" ? "激励" : module === "nurture" ? "培育" : "未定";
   }
 
+  function classificationStateOf(entry, context) {
+    const st = context === "points" ? pointsState : incentiveState;
+    const barcode = String(entry.barcode || "").trim();
+    const conflict = barcode ? st.conflicts.get(barcode) : null;
+    const natural = entry.natural_module || "";
+    if (conflict) {
+      return {
+        value: "conflict",
+        label: "沿用冲突",
+        tone: "conflict",
+        conflict,
+        override: "",
+        natural,
+      };
+    }
+    const override = entry.class_override || "";
+    if (override) {
+      return {
+        value: `manual_${override}`,
+        label: `人工${moduleLabel(override)}`,
+        tone: "manual",
+        conflict: null,
+        override,
+        natural,
+      };
+    }
+    if (natural === "nurture" || natural === "incentive") {
+      return {
+        value: `natural_${natural}`,
+        label: `自然${moduleLabel(natural)}`,
+        tone: "natural",
+        conflict: null,
+        override: "",
+        natural,
+      };
+    }
+    return {
+      value: "natural_compat",
+      label: "自然兼容",
+      tone: "neutral",
+      conflict: null,
+      override: "",
+      natural: "",
+    };
+  }
+
   function applyClassificationRowState(tr, entry, context) {
     const st = context === "points" ? pointsState : incentiveState;
     const barcode = String(entry.barcode || "").trim();
@@ -8864,31 +8942,28 @@
     const currentModule = context === "points" ? "nurture" : "incentive";
     const targetModule = currentModule === "nurture" ? "incentive" : "nurture";
     const barcode = String(entry.barcode || "").trim();
-    const conflict = barcode ? st.conflicts.get(barcode) : null;
+    const state = classificationStateOf(entry, context);
     const td = document.createElement("td");
     td.className = "points-class-col";
     const wrap = document.createElement("div");
     wrap.className = "points-class-cell";
 
-    const tag = document.createElement("span");
-    const actions = document.createElement("div");
-    actions.className = "class-reverse-actions";
+    const tag = document.createElement("button");
+    tag.type = "button";
+    tag.className = `class-state-tag is-${state.tone}`;
+    tag.textContent = state.label;
+    tag.disabled = st.readOnly;
 
-    if (conflict) {
-      tag.className = "class-state-tag is-conflict";
-      tag.textContent = "沿用冲突";
+    if (state.tone === "conflict") {
       tag.title =
-        conflict.message ||
-        "上期分类与本期价格关系不一致，可手动逆转以沿用上期方案";
-      const reverseBtn = document.createElement("button");
-      reverseBtn.type = "button";
-      reverseBtn.className = "class-reverse-btn is-conflict";
-      reverseBtn.textContent = `逆转为${moduleLabel(currentModule)}`;
-      reverseBtn.disabled = st.readOnly;
-      reverseBtn.addEventListener("click", (event) => {
+        state.conflict.message ||
+        "上期分类与本期价格关系不一致，点击确认沿用上期方案并逆转分类";
+      tag.addEventListener("click", (event) => {
         event.stopPropagation();
         handleReverseEntry(context, entry, currentModule, true);
       });
+      const actions = document.createElement("div");
+      actions.className = "class-reverse-actions";
       const ignoreBtn = document.createElement("button");
       ignoreBtn.type = "button";
       ignoreBtn.className = "class-reverse-btn";
@@ -8898,41 +8973,27 @@
         event.stopPropagation();
         dismissConflict(context, barcode);
       });
-      actions.append(reverseBtn, ignoreBtn);
-    } else if (entry.class_override) {
-      tag.className = "class-state-tag is-reversed";
-      tag.textContent = `已逆转 · ${moduleLabel(entry.class_override)}`;
-      tag.title = `已由人工将分类逆转为${moduleLabel(entry.class_override)}`;
-      const restoreBtn = document.createElement("button");
-      restoreBtn.type = "button";
-      restoreBtn.className = "class-reverse-btn is-reversed";
-      restoreBtn.textContent = "恢复默认";
-      restoreBtn.disabled = st.readOnly;
-      restoreBtn.addEventListener("click", (event) => {
+      actions.append(ignoreBtn);
+      wrap.append(tag, actions);
+    } else if (state.tone === "manual") {
+      tag.title = `已由人工将分类逆转为${moduleLabel(
+        state.override
+      )}，点击可恢复自然分类`;
+      tag.addEventListener("click", (event) => {
         event.stopPropagation();
         handleClearOverride(context, entry);
       });
-      actions.append(restoreBtn);
+      wrap.append(tag);
     } else {
-      const natural = entry.natural_module || "";
-      tag.className = "class-state-tag is-natural";
-      tag.textContent =
-        natural === ""
-          ? "自然兼容"
-          : `自然${moduleLabel(natural)}`;
-      tag.title = "按当前价差关系自动归类";
-      const reverseBtn = document.createElement("button");
-      reverseBtn.type = "button";
-      reverseBtn.className = "class-reverse-btn";
-      reverseBtn.textContent = `逆转为${moduleLabel(targetModule)}`;
-      reverseBtn.disabled = st.readOnly;
-      reverseBtn.addEventListener("click", (event) => {
+      tag.title = state.natural
+        ? `按当前价差关系自动归类为${state.label}，点击可逆转分类`
+        : "按当前价差关系自动归类，点击可逆转分类";
+      tag.addEventListener("click", (event) => {
         event.stopPropagation();
         handleReverseEntry(context, entry, targetModule, false);
       });
-      actions.append(reverseBtn);
+      wrap.append(tag);
     }
-    wrap.append(tag, actions);
     td.append(wrap);
     tr.append(td);
   }
@@ -9850,7 +9911,7 @@
     });
   }
 
-  async function savePoints() {
+  async function savePoints(silent = false) {
     const detail = pointsState.detail;
     if (!detail || pointsState.saving) {
       return;
@@ -9919,13 +9980,15 @@
       }
       applyPointsDetail(data);
       const small = data.current_small_version;
-      toast(
-        small
-          ? `已保存 ${small.version_date} 小版本（第 ${small.revision} 次保存）`
-          : "商品积分已保存",
-        "success",
-        4200
-      );
+      if (!silent) {
+        toast(
+          small
+            ? `已保存 ${small.version_date} 小版本（第 ${small.revision} 次保存）`
+            : "商品积分已保存",
+          "success",
+          4200
+        );
+      }
       if (data.incentive_error) {
         toast(
           `培育积分已保存，但激励期生成失败：${data.incentive_error}`,
@@ -10209,16 +10272,49 @@
     toast("已忽略该分类冲突", "success", 2600);
   }
 
-  async function reloadPointsContext(context) {
+  async function reloadPointsContext(context, baseDate = null) {
     const versionId = pointsState.activeVersionId;
     if (!versionId) {
       return;
     }
     if (context === "points") {
-      await loadNurtureVersionData(versionId);
+      await loadNurtureVersionData(versionId, baseDate);
     } else {
       await loadIncentiveVersionData(versionId);
     }
+  }
+
+  function pointsSaveParams(context) {
+    if (context === "points") {
+      const week = pointsState.weekCycles.find(
+        (item) => item.id === pointsState.cycleId
+      );
+      const versionDate =
+        week?.period_end ||
+        pointsState.currentSmallVersion?.version_date ||
+        todayValue();
+      const sameSmall =
+        pointsState.currentSmallVersion?.version_date === versionDate;
+      return {
+        cycle_id: pointsState.cycleId || null,
+        version_date: versionDate,
+        base_revision: sameSmall
+          ? pointsState.currentSmallVersion.revision
+          : null,
+      };
+    }
+    const week = pointsState.weekCycles.find(
+      (item) => item.id === incentiveState.cycleId
+    );
+    const versionDate =
+      week?.period_end ||
+      incentiveState.period?.version_date ||
+      todayValue();
+    return {
+      cycle_id: incentiveState.cycleId || null,
+      version_date: versionDate,
+      base_revision: null,
+    };
   }
 
   async function performReverseEntry(
@@ -10238,6 +10334,7 @@
     }
     const currentModule = context === "points" ? "nurture" : "incentive";
     const pendingPrevious = st.pendingPrevious.get(barcode) || null;
+    const saveParams = pointsSaveParams(context);
     setLoading(true);
     try {
       await api(`/api/product-points/versions/${versionId}/overrides`, {
@@ -10247,6 +10344,7 @@
           barcode,
           target: targetModule,
           origin: fromConflict ? "previous_plan" : "manual",
+          ...saveParams,
         }),
       });
       st.conflicts.delete(barcode);
@@ -10266,14 +10364,17 @@
         targetContext === "points" ? pointsState : incentiveState;
       targetState.highlightBarcode = barcode;
       if (!fromConflict && targetContext !== context) {
-        await switchPointsTab(targetContext, { force: true });
+        await switchPointsTab(targetContext, {
+          force: true,
+          baseDate: saveParams.version_date,
+        });
         toast(
-          `已逆转为${moduleLabel(targetModule)}商品，已在${moduleLabel(targetModule)}商品积分中高亮显示`,
+          `已逆转为${moduleLabel(targetModule)}商品，两张表已同步更新并自动保存小版本`,
           "success",
           4200
         );
       } else {
-        await reloadPointsContext(context);
+        await reloadPointsContext(context, saveParams.version_date);
         const activeState =
           context === "points" ? pointsState : incentiveState;
         const updated = activeState.entries.find(
@@ -10282,6 +10383,11 @@
         if (updated && pendingPrevious) {
           applyOnePreviousSettings(updated, pendingPrevious, context);
           activeState.dirty = true;
+          if (context === "points") {
+            await savePoints(true);
+          } else {
+            await saveIncentive(true);
+          }
         }
         activeState.sort = { field: "manual", order: "asc" };
         activeState.page = 1;
@@ -10299,7 +10405,7 @@
         toast(
           `已逆转为${moduleLabel(targetModule)}商品` +
             (pendingPrevious ? "，并沿用上期设置" : "") +
-            "，已高亮提示",
+            "，两张表已同步更新并自动保存小版本",
           "success",
           4200
         );
@@ -10319,18 +10425,26 @@
     if (st.readOnly) {
       return;
     }
+    const currentModule = context === "points" ? "nurture" : "incentive";
+    const currentState = classificationStateOf(entry, context);
+    const targetLabel = fromConflict
+      ? `人工${moduleLabel(currentModule)}`
+      : `人工${moduleLabel(targetModule)}`;
+    const parts = [
+      `将把「${entry.name || "该商品"}」的分类状态由「${currentState.label}」调整为「${targetLabel}」。`,
+      "确认后将同步更新培育、激励两张表的数据，并自动保存当前小版本。",
+    ];
     if (st.dirty) {
-      openConfirm({
-        title: "逆转商品分类？",
-        text: "当前有未保存的修改，逆转分类将刷新表单并丢弃未保存修改，是否继续？",
-        confirmLabel: "继续逆转",
-        danger: true,
-        action: () =>
-          performReverseEntry(context, entry, targetModule, fromConflict),
-      });
-      return;
+      parts.push("当前有未保存的修改，继续操作将丢弃这些修改。");
     }
-    performReverseEntry(context, entry, targetModule, fromConflict);
+    openConfirm({
+      title: "确认逆转商品分类？",
+      text: parts.join(""),
+      confirmLabel: "确认逆转",
+      danger: Boolean(st.dirty),
+      action: () =>
+        performReverseEntry(context, entry, targetModule, fromConflict),
+    });
   }
 
   async function performClearOverride(context, entry) {
@@ -10341,10 +10455,25 @@
     const st = context === "points" ? pointsState : incentiveState;
     const barcode = String(entry.barcode || "").trim();
     const currentModule = context === "points" ? "nurture" : "incentive";
+    const saveParams = pointsSaveParams(context);
+    const query = new URLSearchParams();
+    if (saveParams.cycle_id !== null && saveParams.cycle_id !== undefined) {
+      query.set("cycle_id", String(saveParams.cycle_id));
+    }
+    if (saveParams.version_date) {
+      query.set("version_date", saveParams.version_date);
+    }
+    if (
+      saveParams.base_revision !== null &&
+      saveParams.base_revision !== undefined
+    ) {
+      query.set("base_revision", String(saveParams.base_revision));
+    }
+    const suffix = query.toString() ? `?${query.toString()}` : "";
     setLoading(true);
     try {
       await api(
-        `/api/product-points/versions/${versionId}/overrides/${encodeURIComponent(barcode)}`,
+        `/api/product-points/versions/${versionId}/overrides/${encodeURIComponent(barcode)}${suffix}`,
         { method: "DELETE" }
       );
       const natural = entry.natural_module || "";
@@ -10358,11 +10487,18 @@
         targetContext === "points" ? pointsState : incentiveState;
       targetState.highlightBarcode = barcode;
       if (targetContext !== context) {
-        await switchPointsTab(targetContext, { force: true });
+        await switchPointsTab(targetContext, {
+          force: true,
+          baseDate: saveParams.version_date,
+        });
       } else {
-        await reloadPointsContext(context);
+        await reloadPointsContext(context, saveParams.version_date);
       }
-      toast("已恢复默认分类", "success", 3000);
+      toast(
+        "已恢复自然分类，两张表已同步更新并自动保存小版本",
+        "success",
+        3600
+      );
       if (currentModule !== natural && st.highlightBarcode === barcode) {
         st.highlightBarcode = "";
       }
@@ -10378,17 +10514,26 @@
     if (st.readOnly) {
       return;
     }
+    const state = classificationStateOf(entry, context);
+    const natural = entry.natural_module || "";
+    const naturalLabel =
+      natural === "nurture" || natural === "incentive"
+        ? `自然${moduleLabel(natural)}`
+        : "自然兼容";
+    const parts = [
+      `将把「${entry.name || "该商品"}」的分类状态由「${state.label}」恢复为「${naturalLabel}」。`,
+      "确认后将同步更新培育、激励两张表的数据，并自动保存当前小版本。",
+    ];
     if (st.dirty) {
-      openConfirm({
-        title: "恢复默认分类？",
-        text: "当前有未保存的修改，恢复默认分类将刷新表单并丢弃未保存修改，是否继续？",
-        confirmLabel: "恢复默认",
-        danger: true,
-        action: () => performClearOverride(context, entry),
-      });
-      return;
+      parts.push("当前有未保存的修改，继续操作将丢弃这些修改。");
     }
-    performClearOverride(context, entry);
+    openConfirm({
+      title: "确认恢复自然分类？",
+      text: parts.join(""),
+      confirmLabel: "确认恢复",
+      danger: Boolean(st.dirty),
+      action: () => performClearOverride(context, entry),
+    });
   }
 
   async function loadPreviousPlan(context) {
@@ -11275,7 +11420,7 @@
     });
   }
 
-  async function saveIncentive() {
+  async function saveIncentive(silent = false) {
     const period = incentiveState.period;
     if (!period || incentiveState.saving) {
       return;
@@ -11315,12 +11460,14 @@
         return;
       }
       applyIncentiveDetail(data);
-      toast(
-        `已保存 ${data.current_period.version_date} 激励期` +
-          `（第 ${data.current_period.revision} 次保存）`,
-        "success",
-        4200
-      );
+      if (!silent) {
+        toast(
+          `已保存 ${data.current_period.version_date} 激励期` +
+            `（第 ${data.current_period.revision} 次保存）`,
+          "success",
+          4200
+        );
+      }
     } catch (error) {
       toast(error.message, "error", 6000);
       if (error.message.includes("刷新")) {
@@ -11474,7 +11621,7 @@
   function formatEstimateBox(value) {
     if (value === null || value === undefined || value === "") return "—";
     const n = Number(value);
-    return Number.isNaN(n) ? String(value) : n.toLocaleString("zh-CN", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+    return Number.isNaN(n) ? String(value) : n.toLocaleString("zh-CN", { minimumFractionDigits: 3, maximumFractionDigits: 3, useGrouping: false });
   }
   function formatEstimateSignedBox(value) {
     if (value === null || value === undefined || value === "") return "—";
@@ -11643,6 +11790,31 @@
     }
   }
 
+  function openEstimateReadinessTarget(key) {
+    const cycle = estimateState.context?.cycle || null;
+    guardNavigation(async () => {
+      if (key === "customer") {
+        await activateModule("customer");
+        return;
+      }
+      if (key === "inventory") {
+        await activateModule("inventory");
+        return;
+      }
+      if (key === "incentive") {
+        if (cycle?.id) {
+          centerState.weekId = cycle.id;
+        }
+        await activateModule("points");
+        await switchPointsTab("incentive", { force: true });
+        return;
+      }
+      if (key === "point_range") {
+        await enterSettings("point-range");
+      }
+    });
+  }
+
   function renderEstimateEmptyState() {
     const detail = estimateState.detail;
     const context = estimateState.context;
@@ -11654,14 +11826,66 @@
       return;
     }
     els.estimateEmpty.replaceChildren();
+    els.estimateEmpty.classList.remove("is-standalone");
+    const readinessLabels = {
+      customer: "客户积分",
+      inventory: "商品库存",
+      incentive: "激励商品",
+      point_range: "积分区间",
+    };
+    if (
+      context?.cycle &&
+      !context.can_create &&
+      context.readiness &&
+      Object.keys(readinessLabels).some((key) => context.readiness[key])
+    ) {
+      const list = estimateEl(
+        "div",
+        "estimate-check-list estimate-check-list-standalone"
+      );
+      for (const key of ["customer", "inventory", "incentive", "point_range"]) {
+        const item = context.readiness[key];
+        if (!item) {
+          continue;
+        }
+        const label = readinessLabels[key] || key;
+        const row = estimateEl(
+          "button",
+          `estimate-check-item is-link ${
+            item.ready ? "is-ready" : "is-missing"
+          }`
+        );
+        row.type = "button";
+        row.title = `点击前往「${label}」`;
+        row.addEventListener("click", () => openEstimateReadinessTarget(key));
+        const body = estimateEl("div", "estimate-check-body");
+        body.append(
+          estimateEl("strong", "estimate-check-title", label),
+          estimateEl("span", "estimate-check-desc", item.message || "")
+        );
+        row.append(
+          estimateEl("span", "estimate-check-mark", item.ready ? "✓" : "!"),
+          body,
+          estimateEl(
+            "span",
+            `estimate-check-state ${item.ready ? "is-ready" : "is-missing"}`,
+            item.ready ? "已就绪" : "待完善"
+          ),
+          estimateEl("span", "estimate-check-go", "›")
+        );
+        list.append(row);
+      }
+      if (list.childElementCount) {
+        els.estimateEmpty.classList.add("is-standalone");
+        els.estimateEmpty.append(list);
+        return;
+      }
+    }
     let title = "请创建积分测算方案";
     let text = "方案会固化当前客户积分、库存、激励期、积分区间与上限矩阵，便于对比与复核。";
     if (!context?.cycle) {
       title = "尚未创建周度小版本";
       text = "请先在版本中心创建周度小版本，并准备客户积分、库存与激励商品积分数据。";
-    } else if (!context.can_create) {
-      title = "当前周期数据源尚未就绪";
-      text = "系统已锁定当前周度周期，请先完成下列数据准备后再新建测算方案。";
     }
     const card = estimateEl("div", "estimate-empty-card");
     const head = estimateEl("div", "estimate-empty-head");
@@ -11672,25 +11896,7 @@
     card.append(head);
     card.append(estimateEl("h3", "estimate-empty-title", title));
     card.append(estimateEl("p", "estimate-empty-text", text));
-    if (context?.cycle) {
-      const cycleBox = estimateEl("div", "estimate-empty-cycle");
-      cycleBox.append(
-        estimateEl("span", "estimate-empty-cycle-label", "当前周期"),
-        estimateEl(
-          "strong",
-          "",
-          `${context.cycle.label}（${context.cycle.period_start} ~ ${context.cycle.period_end}）`
-        )
-      );
-      card.append(cycleBox);
-    }
     if (context && !context.can_create && context.readiness) {
-      const readinessLabels = {
-        customer: "客户积分",
-        inventory: "商品库存",
-        incentive: "激励商品",
-        point_range: "积分区间",
-      };
       const list = estimateEl("div", "estimate-check-list");
       for (const key of ["customer", "inventory", "incentive", "point_range"]) {
         const item = context.readiness[key];
@@ -11730,18 +11936,15 @@
         btn,
         estimateEl("span", "estimate-empty-footer-hint", "数据源已就绪，可直接创建方案")
       );
-    } else if (context) {
+    } else if (context && !context.cycle) {
       const btn = estimateEl(
         "button",
         "btn btn-primary",
-        context.cycle ? "前往版本中心补齐数据" : "前往版本中心创建周期"
+        "前往版本中心创建周期"
       );
       btn.type = "button";
       btn.addEventListener("click", openVersionCenterForEstimate);
-      footer.append(
-        btn,
-        estimateEl("span", "estimate-empty-footer-hint", "版本中心可统一管理本周期各类数据版本")
-      );
+      footer.append(btn);
     }
     card.append(footer);
     els.estimateEmpty.append(card);

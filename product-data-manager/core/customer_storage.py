@@ -822,6 +822,15 @@ class CustomerStorage:
                             """,
                             (int(cycle_id),),
                         ).fetchone()
+                if archive_row is None:
+                    archive_row = connection.execute(
+                        """
+                        SELECT total_rows, version_key
+                        FROM archive_versions
+                        ORDER BY version_key DESC, id DESC
+                        LIMIT 1
+                        """
+                    ).fetchone()
 
         tier_counter: Counter[int] = Counter()
         if ranges:

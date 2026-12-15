@@ -12,6 +12,7 @@ from core.incentive_point_storage import (
 from core.price_cleaner import PriceCleanResult, PriceRow
 from core.price_storage import PriceStorage
 from core.product_point_storage import ProductPointStorage
+from core.version_center_storage import VersionCenterStorage
 
 
 def make_row(
@@ -86,6 +87,97 @@ class IncentivePointStorageTests(unittest.TestCase):
         )
         self.assertIsNotNone(detail)
         return detail
+
+    def test_reverse_and_restore_updates_both_tables_and_saves_small_version(
+        self,
+    ) -> None:
+        version = self.create_version(
+            "2026-12",
+            [
+                make_row(
+                    1, "倒挂商品", "6900000000001", "超一类", 201.4, 170
+                ),
+                make_row(
+                    2, "溢价商品", "6900000000002", "二类", 100, 120
+                ),
+            ],
+        )
+        version_center = VersionCenterStorage(self.db_path)
+        month = version_center.create_cycle(
+            "month",
+            period_start="2026-12-01",
+            period_end="2026-12-31",
+        )
+        week = version_center.create_cycle(
+            "week",
+            period_start="2026-12-14",
+            period_end="2026-12-20",
+            parent_id=int(month["id"]),
+        )
+        version_center.attach_version(
+            "product_point", int(version["id"]), int(month["id"])
+        )
+        barcode = "6900000000001"
+
+        self.nurture_store.set_class_override(
+            int(version["id"]), barcode, "incentive", "manual"
+        )
+        self.incentive_store.sync_with_nurture(int(version["id"]))
+        saved = self.nurture_store.save_version(
+            int(version["id"]),
+            [],
+            version_date=str(week["period_end"]),
+        )
+        small = saved["current_small_version"]
+        self.assertEqual(small["version_date"], str(week["period_end"]))
+        version_center.attach_version(
+            "product_point_small", int(small["id"]), int(week["id"])
+        )
+        detail = self.ensure(int(small["id"]))
+        self.assertEqual(
+            detail["current_period"]["nurture_small_version_id"],
+            small["id"],
+        )
+        nurture = {
+            entry["barcode"]: entry
+            for entry in self.nurture_store.get_version_detail(
+                int(version["id"]), base_date=str(week["period_end"])
+            )["entries"]
+        }
+        self.assertEqual(nurture[barcode]["class_override"], "incentive")
+        self.assertEqual(nurture[barcode]["natural_module"], "nurture")
+        self.assertEqual(nurture[barcode]["effective_module"], "incentive")
+        incentive = {
+            entry["barcode"]: entry for entry in detail["entries"]
+        }
+        self.assertIn(barcode, incentive)
+        self.assertEqual(incentive[barcode]["class_override"], "incentive")
+        self.assertEqual(incentive[barcode]["natural_module"], "nurture")
+        self.assertEqual(incentive[barcode]["effective_module"], "incentive")
+
+        self.nurture_store.clear_class_override(int(version["id"]), barcode)
+        self.incentive_store.sync_with_nurture(int(version["id"]))
+        restored = self.nurture_store.save_version(
+            int(version["id"]),
+            [],
+            version_date=str(week["period_end"]),
+        )
+        self.assertEqual(
+            restored["current_small_version"]["revision"], 2
+        )
+        restored_detail = self.ensure(int(small["id"]))
+        nurture_after = {
+            entry["barcode"]: entry
+            for entry in restored["entries"]
+        }
+        self.assertEqual(nurture_after[barcode]["class_override"], "")
+        self.assertEqual(nurture_after[barcode]["effective_module"], "nurture")
+        incentive_after = {
+            entry["barcode"]: entry
+            for entry in restored_detail["entries"]
+        }
+        self.assertNotIn(barcode, incentive_after)
+        self.assertIn("6900000000002", incentive_after)
 
     def test_only_premium_items_and_rounding(self) -> None:
         version = self.create_version(
