@@ -9,9 +9,12 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .formula_engine import FormulaError, evaluate_rounded
+from .master_link import get_product_version_records
 from .point_formula_storage import (
     DEFAULT_PRICE_CLASS_POINTS,
+    DEFAULT_SCHEME,
     PointFormulaStorage,
+    scheme_from_snapshot,
     snapshot_json,
 )
 from .storage import DEFAULT_DB_PATH, NotFoundError, _now
@@ -139,6 +142,19 @@ CREATE TABLE IF NOT EXISTS product_point_entries (
 
 CREATE INDEX IF NOT EXISTS idx_product_point_entries_small
     ON product_point_entries(small_version_id);
+
+CREATE TABLE IF NOT EXISTS point_class_overrides (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    version_id INTEGER NOT NULL,
+    barcode TEXT NOT NULL,
+    target TEXT NOT NULL,
+    origin TEXT NOT NULL DEFAULT 'manual',
+    created_at TEXT NOT NULL,
+    UNIQUE (version_id, barcode)
+);
+
+CREATE INDEX IF NOT EXISTS idx_point_class_overrides_version
+    ON point_class_overrides(version_id);
 """
 
 _ITEM_COLUMNS = """
@@ -212,6 +228,14 @@ class ProductPointStorage:
                     "formula_snapshot": "TEXT NOT NULL DEFAULT ''",
                 },
             )
+            version_ids = [
+                int(row["id"])
+                for row in connection.execute(
+                    "SELECT id FROM product_point_versions"
+                ).fetchall()
+            ]
+            for version_id in version_ids:
+                self._sync_version_items(connection, version_id)
 
     def _ensure_columns(
         self,
@@ -234,7 +258,520 @@ class ProductPointStorage:
                 added.add(name)
         return added
 
+    # ---------- classification overrides ----------
+
+    def _natural_module(self, entry: dict[str, Any]) -> str:
+        if entry.get("price_missing"):
+            return ""
+        spread = entry.get("spread")
+        if spread is None:
+            return ""
+        value = float(spread)
+        if value > 0:
+            return "incentive"
+        if value < 0:
+            return "nurture"
+        return ""
+
+    def get_class_overrides(self, version_id: int) -> dict[str, dict[str, str]]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT barcode, target, origin
+                FROM point_class_overrides
+                WHERE version_id = ?
+                """,
+                (int(version_id),),
+            ).fetchall()
+        return {
+            str(row["barcode"] or "").strip(): {
+                "target": str(row["target"] or ""),
+                "origin": str(row["origin"] or ""),
+            }
+            for row in rows
+            if str(row["barcode"] or "").strip()
+        }
+
+    def set_class_override(
+        self,
+        version_id: int,
+        barcode: str,
+        target: str,
+        origin: str = "manual",
+    ) -> dict[str, Any]:
+        self.get_version(version_id)
+        code = str(barcode or "").strip()
+        if not code:
+            raise ProductPointError("商品条码不能为空")
+        if target not in ("nurture", "incentive"):
+            raise ProductPointError("逆转目标必须为培育或激励")
+        with self._connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO point_class_overrides (
+                    version_id, barcode, target, origin, created_at
+                ) VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(version_id, barcode) DO UPDATE SET
+                    target = excluded.target,
+                    origin = excluded.origin,
+                    created_at = excluded.created_at
+                """,
+                (int(version_id), code, target, origin, _now()),
+            )
+        return {
+            "version_id": int(version_id),
+            "barcode": code,
+            "target": target,
+            "origin": origin,
+        }
+
+    def clear_class_override(
+        self, version_id: int, barcode: str
+    ) -> dict[str, Any]:
+        self.get_version(version_id)
+        code = str(barcode or "").strip()
+        with self._connection() as connection:
+            cursor = connection.execute(
+                """
+                DELETE FROM point_class_overrides
+                WHERE version_id = ? AND barcode = ?
+                """,
+                (int(version_id), code),
+            )
+        return {
+            "version_id": int(version_id),
+            "barcode": code,
+            "deleted": int(cursor.rowcount or 0),
+        }
+
+    def _decorate_entries(
+        self, version_id: int, entries: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        overrides = self.get_class_overrides(version_id)
+        for entry in entries:
+            barcode = str(entry.get("barcode") or "").strip()
+            override = overrides.get(barcode, {}).get("target", "")
+            natural = self._natural_module(entry)
+            entry["class_override"] = override
+            entry["override_origin"] = overrides.get(barcode, {}).get(
+                "origin", ""
+            )
+            entry["natural_module"] = natural
+            entry["effective_module"] = override or natural
+            entry["is_reversed"] = bool(override)
+        return entries
+
     # ---------- generation ----------
+
+    def _scheme_for_version(self, version_row: dict[str, Any]) -> dict[str, Any]:
+        snapshot = str(version_row.get("formula_snapshot") or "").strip()
+        if snapshot:
+            try:
+                return scheme_from_snapshot(snapshot)
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            return self.formula_store.get_active_scheme()
+        except Exception:  # noqa: BLE001
+            return dict(DEFAULT_SCHEME)
+
+    def sync_for_price_version(self, price_version_id: int) -> int:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT id FROM product_point_versions "
+                "WHERE price_version_id = ?",
+                (int(price_version_id),),
+            ).fetchall()
+        added = 0
+        for row in rows:
+            added += self.sync_with_sources(int(row["id"]))
+        return added
+
+    def create_small_version(
+        self,
+        version_id: int,
+        *,
+        version_date: str,
+        cycle_id: int | None = None,
+    ) -> dict[str, Any]:
+        self.get_version(version_id)
+        with self._connection() as connection:
+            existing = connection.execute(
+                """
+                SELECT * FROM product_point_small_versions
+                WHERE version_id = ? AND version_date = ?
+                """,
+                (version_id, version_date),
+            ).fetchone()
+            if existing is not None:
+                return dict(existing)
+        detail = self.save_version(
+            version_id,
+            [],
+            version_date=version_date,
+            base_date=version_date,
+        )
+        return detail.get("current_small_version") or {}
+
+    def sync_with_sources(self, version_id: int | None = None) -> int:
+        with self._connection() as connection:
+            if version_id is None:
+                version_ids = [
+                    int(row["id"])
+                    for row in connection.execute(
+                        "SELECT id FROM product_point_versions"
+                    ).fetchall()
+                ]
+            else:
+                version_ids = [int(version_id)]
+            added = 0
+            for item_version_id in version_ids:
+                added += self._sync_version_items(connection, item_version_id)
+            return added
+
+    def _sync_version_items(
+        self, connection: sqlite3.Connection, version_id: int
+    ) -> int:
+        version_row = connection.execute(
+            "SELECT * FROM product_point_versions WHERE id = ?",
+            (version_id,),
+        ).fetchone()
+        if version_row is None:
+            return 0
+        version = dict(version_row)
+        scheme = self._scheme_for_version(version)
+
+        item_rows = connection.execute(
+            "SELECT * FROM product_point_items WHERE version_id = ? "
+            "ORDER BY seq ASC, id ASC",
+            (version_id,),
+        ).fetchall()
+        items_by_id = {int(row["id"]): dict(row) for row in item_rows}
+        items_by_price_record = {
+            int(row["price_record_id"]): int(row["id"])
+            for row in item_rows
+            if row["price_record_id"] is not None
+        }
+        barcode_counts: dict[str, int] = {}
+        for row in item_rows:
+            barcode = str(row["barcode"] or "").strip()
+            barcode_counts[barcode] = barcode_counts.get(barcode, 0) + 1
+        items_by_barcode = {
+            str(row["barcode"] or "").strip(): int(row["id"])
+            for row in item_rows
+            if str(row["barcode"] or "").strip()
+        }
+
+        max_seq_row = connection.execute(
+            "SELECT COALESCE(MAX(seq), 0) AS seq FROM product_point_items "
+            "WHERE version_id = ?",
+            (version_id,),
+        ).fetchone()
+        next_seq = int(max_seq_row["seq"] or 0) + 1
+        new_item_ids: list[int] = []
+        changed_item_ids: set[int] = set()
+
+        def upsert_from_record(record: dict[str, Any]) -> int:
+            nonlocal next_seq
+            price_record_id = record.get("id")
+            barcode = str(record.get("barcode") or "").strip()
+            item_id = None
+            if price_record_id is not None:
+                item_id = items_by_price_record.get(int(price_record_id))
+            if item_id is None and barcode and barcode_counts.get(barcode) == 1:
+                item_id = items_by_barcode.get(barcode)
+            if item_id is not None:
+                existing = items_by_id.get(item_id)
+                if existing is not None:
+                    item = self._build_item(
+                        int(existing["seq"]), record, scheme
+                    )
+                    if (
+                        existing.get("price_record_id") is None
+                        and price_record_id is not None
+                    ):
+                        existing["price_record_id"] = price_record_id
+                    comparable_keys = (
+                        "wholesale_price",
+                        "market_circulation_price",
+                        "spread",
+                        "loss_points",
+                        "base_points",
+                        "loss_based_points",
+                        "class_points",
+                        "raw_class_points",
+                        "price_missing",
+                    )
+                    changed = any(
+                        existing.get(key) != item.get(key)
+                        for key in comparable_keys
+                    ) or existing.get("price_record_id") is None
+                    connection.execute(
+                        """
+                        UPDATE product_point_items SET
+                            seq = ?, price_record_id = ?, row_no = ?,
+                            barcode = ?, name = ?, manufacturer = ?,
+                            price_class = ?, price_subclass = ?,
+                            wholesale_price = ?,
+                            market_circulation_price = ?, spread = ?,
+                            loss_points = ?, base_points = ?,
+                            loss_based_points = ?, class_points = ?,
+                            raw_class_points = ?, price_missing = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            int(existing["seq"]),
+                            existing.get("price_record_id"),
+                            item["row_no"],
+                            item["barcode"] or existing.get("barcode"),
+                            item["name"] or existing.get("name"),
+                            item["manufacturer"]
+                            or existing.get("manufacturer"),
+                            item["price_class"],
+                            item["price_subclass"],
+                            item["wholesale_price"],
+                            item["market_circulation_price"],
+                            item["spread"],
+                            item["loss_points"],
+                            item["base_points"],
+                            item["loss_based_points"],
+                            item["class_points"],
+                            item["raw_class_points"],
+                            item["price_missing"],
+                            item_id,
+                        ),
+                    )
+                    if changed:
+                        changed_item_ids.add(item_id)
+                    return item_id
+            seq = next_seq
+            next_seq += 1
+            item = self._build_item(seq, record, scheme)
+            cursor = connection.execute(
+                """
+                INSERT INTO product_point_items (
+                    version_id, seq, price_record_id, row_no, barcode, name,
+                    manufacturer, price_class, price_subclass,
+                    wholesale_price, market_circulation_price, spread,
+                    loss_points, base_points, loss_based_points,
+                    class_points, raw_class_points, price_missing
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    version_id,
+                    item["seq"],
+                    item["price_record_id"],
+                    item["row_no"],
+                    item["barcode"],
+                    item["name"],
+                    item["manufacturer"],
+                    item["price_class"],
+                    item["price_subclass"],
+                    item["wholesale_price"],
+                    item["market_circulation_price"],
+                    item["spread"],
+                    item["loss_points"],
+                    item["base_points"],
+                    item["loss_based_points"],
+                    item["class_points"],
+                    item["raw_class_points"],
+                    item["price_missing"],
+                ),
+            )
+            new_id = int(cursor.lastrowid)
+            items_by_id[new_id] = {**item, "id": new_id}
+            if price_record_id is not None:
+                items_by_price_record[int(price_record_id)] = new_id
+            if barcode:
+                barcode_counts[barcode] = barcode_counts.get(barcode, 0) + 1
+                if barcode_counts[barcode] == 1:
+                    items_by_barcode[barcode] = new_id
+            new_item_ids.append(new_id)
+            changed_item_ids.add(new_id)
+            return new_id
+
+        price_version_id = version.get("price_version_id")
+        if price_version_id is not None:
+            price_rows = connection.execute(
+                """
+                SELECT id, row_no, manufacturer, name, barcode, price_class,
+                       wholesale_price, market_circulation_price
+                FROM price_records
+                WHERE version_id = ?
+                ORDER BY row_no ASC, id ASC
+                """,
+                (int(price_version_id),),
+            ).fetchall()
+            for row in price_rows:
+                upsert_from_record(dict(row))
+
+        product_version, products = get_product_version_records(
+            connection, version.get("cycle_id")
+        )
+        if product_version is not None and products:
+            for product in products:
+                barcode = str(
+                    product.get("carton_barcode")
+                    or product.get("pack_barcode")
+                    or product.get("code")
+                    or ""
+                ).strip()
+                if not barcode:
+                    continue
+                if barcode in items_by_barcode:
+                    continue
+                synthetic = {
+                    "id": None,
+                    "row_no": product.get("row_no") or next_seq,
+                    "barcode": barcode,
+                    "name": product.get("name") or "",
+                    "manufacturer": product.get("manufacturer") or "",
+                    "price_class": product.get("price_class") or "",
+                    "wholesale_price": None,
+                    "market_circulation_price": None,
+                }
+                upsert_from_record(synthetic)
+
+        if new_item_ids:
+            self._ensure_entries_for_items(connection, version_id, new_item_ids)
+        if changed_item_ids:
+            self._refresh_entries_for_items(
+                connection, version_id, changed_item_ids
+            )
+
+        item_count = connection.execute(
+            "SELECT COUNT(*) AS count FROM product_point_items "
+            "WHERE version_id = ?",
+            (version_id,),
+        ).fetchone()["count"]
+        inversion_count = connection.execute(
+            """
+            SELECT COUNT(*) AS count FROM product_point_items
+            WHERE version_id = ? AND spread IS NOT NULL AND spread < 0
+            """,
+            (version_id,),
+        ).fetchone()["count"]
+        connection.execute(
+            """
+            UPDATE product_point_versions
+            SET item_count = ?, inversion_count = ?
+            WHERE id = ?
+            """,
+            (int(item_count), int(inversion_count), version_id),
+        )
+        return len(new_item_ids)
+
+    def _ensure_entries_for_items(
+        self,
+        connection: sqlite3.Connection,
+        version_id: int,
+        item_ids: list[int],
+    ) -> None:
+        if not item_ids:
+            return
+        item_rows = {
+            int(row["id"]): dict(row)
+            for row in connection.execute(
+                "SELECT * FROM product_point_items WHERE version_id = ?",
+                (version_id,),
+            ).fetchall()
+        }
+        small_rows = connection.execute(
+            "SELECT id FROM product_point_small_versions WHERE version_id = ?",
+            (version_id,),
+        ).fetchall()
+        for small in small_rows:
+            small_id = int(small["id"])
+            existing = {
+                int(row["item_id"])
+                for row in connection.execute(
+                    "SELECT item_id FROM product_point_entries "
+                    "WHERE small_version_id = ?",
+                    (small_id,),
+                ).fetchall()
+            }
+            values = []
+            for item_id in item_ids:
+                if item_id in existing:
+                    continue
+                item = item_rows.get(item_id)
+                if item is None:
+                    continue
+                estimated = int(item["class_points"] or 0)
+                values.append(
+                    (
+                        small_id,
+                        item_id,
+                        0,
+                        0,
+                        0,
+                        estimated,
+                        estimated,
+                        None,
+                        None,
+                    )
+                )
+            if values:
+                connection.executemany(
+                    """
+                    INSERT OR IGNORE INTO product_point_entries (
+                        small_version_id, item_id, is_enabled, is_manual,
+                        previous_points, estimated_points, current_points,
+                        priority, sort_order
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    values,
+                )
+
+    def _refresh_entries_for_items(
+        self,
+        connection: sqlite3.Connection,
+        version_id: int,
+        item_ids: set[int],
+    ) -> None:
+        if not item_ids:
+            return
+        item_rows = {
+            int(row["id"]): dict(row)
+            for row in connection.execute(
+                "SELECT * FROM product_point_items WHERE version_id = ?",
+                (version_id,),
+            ).fetchall()
+        }
+        entries = connection.execute(
+            """
+            SELECT e.*
+            FROM product_point_entries e
+            JOIN product_point_small_versions s
+                ON s.id = e.small_version_id
+            WHERE s.version_id = ?
+            """,
+            (version_id,),
+        ).fetchall()
+        for entry in entries:
+            item_id = int(entry["item_id"])
+            if item_id not in item_ids:
+                continue
+            item = item_rows.get(item_id)
+            if item is None:
+                continue
+            is_manual = bool(entry["is_manual"])
+            estimated = int(
+                item["loss_based_points"]
+                if is_manual
+                else item["class_points"]
+            )
+            current = (
+                int(entry["current_points"]) if is_manual else estimated
+            )
+            connection.execute(
+                """
+                UPDATE product_point_entries
+                SET estimated_points = ?, current_points = ?
+                WHERE id = ?
+                """,
+                (estimated, current, int(entry["id"])),
+            )
 
     def create_from_price_version(
         self,
@@ -444,7 +981,7 @@ class ProductPointStorage:
             "barcode": str(record.get("barcode") or "").strip(),
             "name": str(record.get("name") or "").strip(),
             "manufacturer": str(record.get("manufacturer") or "").strip(),
-            "price_class": PRICE_CLASS_GROUP.get(subclass, ""),
+            "price_class": PRICE_CLASS_GROUP.get(subclass, subclass),
             "price_subclass": subclass,
             "wholesale_price": (
                 float(wholesale) if wholesale is not None else None
@@ -715,6 +1252,19 @@ class ProductPointStorage:
                 mode = "empty"
                 entries = self._build_draft_entries(version, today)
 
+        entries = self._decorate_entries(int(version["id"]), entries)
+        reference_small_id = (
+            int(current_small["id"])
+            if current_small is not None
+            else (
+                int(small_versions[0]["id"]) if small_versions else None
+            )
+        )
+        product_total = self._product_total(version)
+        summary = self._summarize(
+            version, entries, len(small_versions)
+        )
+        summary["product_total"] = product_total
         return {
             "version": version,
             "is_latest": is_latest,
@@ -722,9 +1272,10 @@ class ProductPointStorage:
             "current_small_version": current_small,
             "small_versions": small_versions,
             "entries": entries,
-            "summary": self._summarize(
-                version, entries, len(small_versions)
+            "incentive_enabled_barcodes": (
+                self._incentive_enabled_barcodes(reference_small_id)
             ),
+            "summary": summary,
         }
 
     def get_small_version(self, small_version_id: int) -> dict[str, Any]:
@@ -747,14 +1298,21 @@ class ProductPointStorage:
             latest_key = connection.execute(
                 "SELECT MAX(version_key) AS key FROM product_point_versions"
             ).fetchone()["key"]
-        entries = self._entries_for_small(small_version_id)
+        entries = self._decorate_entries(
+            int(row["version_id"]), self._entries_for_small(small_version_id)
+        )
         version = self.get_version(int(row["version_id"]))
+        summary = self._summarize(version, entries, 0)
+        summary["product_total"] = self._product_total(version)
         return {
             "small_version": dict(row),
             "version": version,
             "is_latest": str(row["version_key"]) == str(latest_key or ""),
             "entries": entries,
-            "summary": self._summarize(version, entries, 0),
+            "incentive_enabled_barcodes": (
+                self._incentive_enabled_barcodes(small_version_id)
+            ),
+            "summary": summary,
         }
 
     # ---------- entries ----------
@@ -1324,6 +1882,79 @@ class ProductPointStorage:
             )
 
     # ---------- helpers ----------
+
+    def get_previous_plan(
+        self, version_id: int, before_date: str | None = None
+    ) -> dict[str, Any]:
+        version = self.get_version(version_id)
+        target_date = before_date or date.today().isoformat()
+        with self._connection() as connection:
+            previous_id = self._previous_small_version(
+                connection,
+                str(version["version_key"]),
+                target_date,
+            )
+            if previous_id is None:
+                raise ProductPointError("暂无上期小版本可沿用")
+            small_row = connection.execute(
+                """
+                SELECT s.*, v.version_key, v.id AS version_id
+                FROM product_point_small_versions s
+                JOIN product_point_versions v ON v.id = s.version_id
+                WHERE s.id = ?
+                """,
+                (previous_id,),
+            ).fetchone()
+        entries = self._entries_for_small(previous_id)
+        if small_row is not None:
+            entries = self._decorate_entries(
+                int(small_row["version_id"]), entries
+            )
+        return {
+            "small_version": dict(small_row) if small_row else None,
+            "entries": entries,
+        }
+
+    def _product_total(self, version: dict[str, Any]) -> int:
+        with self._connection() as connection:
+            product_version, products = get_product_version_records(
+                connection, version.get("cycle_id")
+            )
+            if product_version is not None and products:
+                return len(products)
+            count = connection.execute(
+                "SELECT COUNT(*) AS count FROM product_point_items "
+                "WHERE version_id = ?",
+                (version.get("id"),),
+            ).fetchone()["count"]
+            return int(count or 0)
+
+    def _incentive_enabled_barcodes(
+        self, small_version_id: int | None
+    ) -> list[str]:
+        if small_version_id is None:
+            return []
+        try:
+            with self._connection() as connection:
+                rows = connection.execute(
+                    """
+                    SELECT i.barcode
+                    FROM incentive_point_small_versions s
+                    JOIN incentive_point_entries e
+                        ON e.small_version_id = s.id
+                    JOIN incentive_point_items i ON i.id = e.item_id
+                    WHERE s.nurture_small_version_id = ?
+                      AND e.is_enabled = 1
+                    """,
+                    (int(small_version_id),),
+                ).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        return [
+            str(row["barcode"] or "").strip()
+            for row in rows
+            if str(row["barcode"] or "").strip()
+        ]
 
     def _entry_dict(self, row: sqlite3.Row) -> dict[str, Any]:
         data = dict(row)

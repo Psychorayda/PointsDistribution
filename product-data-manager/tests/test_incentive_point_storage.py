@@ -117,7 +117,7 @@ class IncentivePointStorageTests(unittest.TestCase):
         self.assertTrue(detail["has_version"])
         self.assertTrue(detail["editable"])
         self.assertEqual(detail["nurture_version"]["item_count"], 6)
-        self.assertEqual(len(detail["entries"]), 4)
+        self.assertEqual(len(detail["entries"]), 5)
         entries = {entry["name"]: entry for entry in detail["entries"]}
 
         self.assertEqual(entries["利群"]["spread_points"], 482)
@@ -131,6 +131,9 @@ class IncentivePointStorageTests(unittest.TestCase):
         self.assertEqual(entries["持平"]["spread_points"], 0)
         self.assertEqual(entries["持平"]["estimated_points"], 0)
         self.assertEqual(entries["持平"]["price_class"], "三类烟")
+        self.assertIsNone(entries["缺失"]["spread"])
+        self.assertEqual(entries["缺失"]["estimated_points"], 0)
+        self.assertEqual(entries["缺失"]["price_review_status"], "缺失")
 
         for entry in detail["entries"]:
             self.assertFalse(entry["is_enabled"])
@@ -328,6 +331,38 @@ class IncentivePointStorageTests(unittest.TestCase):
                     f"SELECT COUNT(*) FROM {table}"
                 ).fetchone()[0]
                 self.assertEqual(count, 0, table)
+
+    def test_classification_override_reverses_module(self) -> None:
+        version = self.create_version(
+            "2026-11",
+            [
+                make_row(1, "倒挂甲", "6900000000001", "超一类", 200, 170),
+                make_row(2, "溢价乙", "6900000000002", "超一类", 100, 200),
+            ],
+        )
+        saved = self.save_nurture(version["id"])
+        detail = self.ensure(saved["current_small_version"]["id"])
+        self.assertEqual(len(detail["entries"]), 1)
+        self.assertEqual(detail["entries"][0]["name"], "溢价乙")
+
+        self.nurture_store.set_class_override(
+            version["id"], "6900000000001", "incentive", "manual"
+        )
+        self.incentive_store.sync_with_nurture(version["id"])
+        detail = self.incentive_store.get_detail(version["id"])
+        by_name = {entry["name"]: entry for entry in detail["entries"]}
+        self.assertIn("倒挂甲", by_name)
+        self.assertEqual(by_name["倒挂甲"]["class_override"], "incentive")
+        self.assertEqual(by_name["倒挂甲"]["natural_module"], "nurture")
+
+        self.nurture_store.clear_class_override(
+            version["id"], "6900000000001"
+        )
+        self.incentive_store.sync_with_nurture(version["id"])
+        detail = self.incentive_store.get_detail(version["id"])
+        self.assertNotIn(
+            "倒挂甲", {entry["name"] for entry in detail["entries"]}
+        )
 
     def test_price_delete_keeps_incentive_snapshot(self) -> None:
         version = self.create_version(

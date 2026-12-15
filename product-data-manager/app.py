@@ -277,6 +277,13 @@ class IncentivePointEntryPayload(BaseModel):
 class IncentivePointSavePayload(BaseModel):
     entries: list[IncentivePointEntryPayload]
     base_revision: int | None = None
+    cycle_id: int | None = None
+
+
+class ClassOverridePayload(BaseModel):
+    barcode: str
+    target: str
+    origin: str = "manual"
 
 
 class EstimateProductPayload(BaseModel):
@@ -444,6 +451,23 @@ def _bind_version(
     except VersionCenterError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return version_center_store.get_version(dataset, version_id)
+
+
+def _sync_all_points() -> None:
+    try:
+        product_point_store.sync_with_sources()
+        for version in product_point_store.list_versions():
+            incentive_point_store.sync_with_nurture(int(version["id"]))
+    except Exception:  # noqa: BLE001 - 同步失败不阻断主数据保存
+        pass
+
+
+def _ensure_all_price_missing() -> None:
+    try:
+        for version in price_store.list_versions():
+            price_store.ensure_missing_products(int(version["id"]))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _delete_handler(dataset: str):
@@ -662,6 +686,8 @@ async def upload(
         result = clean_file(temp_path, filename)
         version = store.create_version(result)
         version = _bind_version("product", int(version["id"]), cycle_id)
+        _ensure_all_price_missing()
+        _sync_all_points()
     except CleanError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except VersionExistsError as exc:
@@ -754,6 +780,19 @@ def review_product(product_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ReviewError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/versions/{version_id}/products/add")
+def add_product_record(version_id: int, payload: dict[str, Any]) -> dict:
+    try:
+        result = store.add_product(version_id, payload)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    _ensure_all_price_missing()
+    _sync_all_points()
+    return result
 
 
 @app.post("/api/versions/{version_id}/products/batch-review")
@@ -937,6 +976,16 @@ def review_customer_record(record_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/customer/versions/{version_id}/records/add")
+def add_customer_record(version_id: int, payload: dict[str, Any]) -> dict:
+    try:
+        return customer_store.add_record(version_id, payload)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/customer/versions/{version_id}/records/batch-review")
 def batch_review_customer_records(
     version_id: int, payload: BatchReviewPayload
@@ -1116,6 +1165,16 @@ def review_archive_record(record_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/archive/versions/{version_id}/records/add")
+def add_archive_record(version_id: int, payload: dict[str, Any]) -> dict:
+    try:
+        return archive_store.add_record(version_id, payload)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/archive/versions/{version_id}/records/batch-review")
 def batch_review_archive_records(
     version_id: int, payload: BatchReviewPayload
@@ -1291,6 +1350,16 @@ def review_inventory_record(record_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/inventory/versions/{version_id}/records/add")
+def add_inventory_record(version_id: int, payload: dict[str, Any]) -> dict:
+    try:
+        return inventory_store.add_record(version_id, payload)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.post("/api/inventory/versions/{version_id}/records/batch-review")
 def batch_review_inventory_records(
     version_id: int, payload: BatchReviewPayload
@@ -1347,10 +1416,11 @@ def export_inventory_version(
         normal_rows = all_rows
         anomaly_rows: list[dict] = []
     else:
-        normal_rows = [
-            row for row in all_rows if row["review_status"] == "正常"
-        ]
         anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
+        anomaly_ids = {int(row["id"]) for row in anomaly_rows}
+        normal_rows = [
+            row for row in all_rows if int(row["id"]) not in anomaly_ids
+        ]
 
     data = build_inventory_export(
         version, normal_rows, anomaly_rows, unit=unit
@@ -1472,6 +1542,8 @@ async def upload_price(
         version = _bind_version("price", int(version["id"]), cycle_id)
         price_cycle_id = version.get("cycle_id")
         try:
+            price_store.ensure_missing_products(int(version["id"]))
+            version = price_store.get_version(int(version["id"]))
             product_point_version = product_point_store.create_from_price_version(
                 version, price_store.get_all_records(version["id"])
             )
@@ -1541,6 +1613,26 @@ def review_price_record(record_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ReviewError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/price/records/{record_id}")
+def update_price_record(record_id: int, payload: dict[str, Any]) -> dict:
+    try:
+        result = price_store.update_record(record_id, payload)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    _sync_all_points()
+    return result
+
+
+@app.post("/api/price/versions/{version_id}/records/add")
+def add_price_record(version_id: int, payload: dict[str, Any]) -> dict:
+    try:
+        result = price_store.add_record(version_id, payload)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    _sync_all_points()
+    return result
 
 
 @app.post("/api/price/versions/{version_id}/records/batch-review")
@@ -1629,6 +1721,58 @@ def get_product_point_version(
         return product_point_store.get_version_detail(version_id, base_date)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/product-points/versions/{version_id}/previous-plan")
+def get_product_point_previous_plan(
+    version_id: int, before_date: str | None = None
+) -> dict:
+    try:
+        return product_point_store.get_previous_plan(version_id, before_date)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProductPointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/product-points/versions/{version_id}/incentive/previous-plan")
+def get_incentive_point_previous_plan(
+    version_id: int, before_date: str | None = None
+) -> dict:
+    try:
+        return incentive_point_store.get_previous_plan(version_id, before_date)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except IncentivePointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/product-points/versions/{version_id}/overrides")
+def set_product_point_override(
+    version_id: int, payload: ClassOverridePayload
+) -> dict:
+    try:
+        result = product_point_store.set_class_override(
+            version_id, payload.barcode, payload.target, payload.origin
+        )
+        incentive_point_store.sync_with_nurture(version_id)
+        return result
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProductPointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.delete("/api/product-points/versions/{version_id}/overrides/{barcode}")
+def clear_product_point_override(version_id: int, barcode: str) -> dict:
+    try:
+        result = product_point_store.clear_class_override(version_id, barcode)
+        incentive_point_store.sync_with_nurture(version_id)
+        return result
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProductPointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @app.get("/api/product-points/small-versions/{small_version_id}")
@@ -1796,15 +1940,53 @@ def save_incentive_point_period(
     period_id: int, payload: IncentivePointSavePayload
 ) -> dict:
     try:
+        version_date = None
+        base_revision = payload.base_revision
+        if payload.cycle_id is not None:
+            cycle = version_center_store.get_cycle(payload.cycle_id)
+            if cycle["level"] != "week":
+                raise VersionCenterError("激励小版本必须选择周度周期")
+            period_info = incentive_point_store.get_period(period_id)
+            nurture_version_id = int(
+                period_info["period"]["nurture_version_id"]
+            )
+            big_version = product_point_store.get_version(nurture_version_id)
+            if (
+                big_version.get("cycle_id") is not None
+                and cycle.get("parent_id") != big_version.get("cycle_id")
+            ):
+                raise VersionCenterError(
+                    "所选周度小版本不属于该商品积分大版本所在的月份"
+                )
+            version_date = cycle["period_end"]
+            if version_date != period_info["period"]["version_date"]:
+                base_revision = None
+                small = product_point_store.create_small_version(
+                    nurture_version_id,
+                    version_date=version_date,
+                    cycle_id=payload.cycle_id,
+                )
+                if small and small.get("id"):
+                    try:
+                        version_center_store.attach_version(
+                            "product_point_small",
+                            int(small["id"]),
+                            payload.cycle_id,
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
         return incentive_point_store.save_period(
             period_id,
             [entry.model_dump() for entry in payload.entries],
-            base_revision=payload.base_revision,
+            base_revision=base_revision,
+            version_date=version_date,
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except IncentivePointConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except VersionCenterError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     except IncentivePointError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

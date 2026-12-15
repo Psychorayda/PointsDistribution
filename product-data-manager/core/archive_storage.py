@@ -445,6 +445,66 @@ class ArchiveStorage:
             raise NotFoundError(f"客户档案记录 {record_id} 不存在")
         return dict(row)
 
+    def add_record(
+        self, version_id: int, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        self.get_version(version_id)
+        name = str(payload.get("customer_name") or "").strip()
+        if not name:
+            raise ValueError("客户名称为必填项")
+
+        def text(key: str) -> str:
+            value = payload.get(key)
+            return "" if value is None else str(value).strip()
+
+        tier_value = payload.get("tier_value")
+        if tier_value is None or tier_value == "":
+            parsed_tier = None
+        else:
+            try:
+                parsed_tier = int(float(tier_value))
+            except (TypeError, ValueError):
+                parsed_tier = None
+
+        columns = [
+            "license_no", "customer_name", "customer_code", "tier_text",
+            "tier_value", "order_cycle", "order_week", "terminal_level",
+            "terminal_category", "business_type", "market_type",
+            "market_subtype", "market_dept", "business_status",
+            "is_cloud_pos", "business_district", "national_market_type",
+            "national_urban_rural_code", "national_business_type",
+            "national_business_subtype", "national_business_district",
+            "is_national_collection_point", "gis_lng", "gis_lat",
+        ]
+        values = []
+        for column in columns:
+            if column == "tier_value":
+                values.append(parsed_tier)
+            else:
+                values.append(text(column))
+        with self._connection() as connection:
+            max_row = connection.execute(
+                "SELECT COALESCE(MAX(row_no), 0) AS row_no FROM archive_records "
+                "WHERE version_id = ?",
+                (version_id,),
+            ).fetchone()
+            placeholders = ", ".join("?" for _ in columns)
+            cursor = connection.execute(
+                f"""
+                INSERT INTO archive_records (
+                    version_id, row_no, {", ".join(columns)},
+                    anomaly_reasons, review_status
+                ) VALUES (?, ?, {placeholders}, '', '正常')
+                """,
+                (version_id, int(max_row["row_no"] or 0) + 1, *values),
+            )
+            record_id = int(cursor.lastrowid)
+            self._refresh_stats(connection, version_id)
+        return {
+            "record": self.get_record(record_id),
+            "version": self.get_version(version_id),
+        }
+
     # ---------- review ----------
 
     def review_record(self, record_id: int, action: str) -> dict[str, Any]:

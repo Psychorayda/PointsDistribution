@@ -494,6 +494,69 @@ class CustomerStorage:
             raise NotFoundError(f"客户记录 {record_id} 不存在")
         return dict(row)
 
+    def add_record(
+        self, version_id: int, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        self.get_version(version_id)
+        code = str(payload.get("customer_code") or "").strip()
+        name = str(payload.get("customer_name") or "").strip()
+        if not code or not name:
+            raise ValueError("客户编码和客户名称为必填项")
+
+        def text(key: str) -> str:
+            value = payload.get(key)
+            return "" if value is None else str(value).strip()
+
+        def integer(key: str) -> int | None:
+            value = payload.get(key)
+            if value is None or value == "":
+                return None
+            try:
+                return int(float(value))
+            except (TypeError, ValueError):
+                return None
+
+        with self._connection() as connection:
+            max_row = connection.execute(
+                "SELECT COALESCE(MAX(row_no), 0) AS row_no FROM customer_records "
+                "WHERE version_id = ?",
+                (version_id,),
+            ).fetchone()
+            cursor = connection.execute(
+                """
+                INSERT INTO customer_records (
+                    version_id, row_no, customer_code, customer_name,
+                    district, market_dept, manager_name, tier_text,
+                    tier_value, business_type, earned_points, used_points,
+                    expired_points, available_points, expiring_points,
+                    anomaly_reasons, review_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '正常')
+                """,
+                (
+                    version_id,
+                    int(max_row["row_no"] or 0) + 1,
+                    code,
+                    name,
+                    text("district"),
+                    text("market_dept"),
+                    text("manager_name"),
+                    text("tier_text"),
+                    integer("tier_value"),
+                    text("business_type"),
+                    integer("earned_points"),
+                    integer("used_points"),
+                    integer("expired_points"),
+                    integer("available_points"),
+                    integer("expiring_points"),
+                ),
+            )
+            record_id = int(cursor.lastrowid)
+            self._refresh_stats(connection, version_id)
+        return {
+            "record": self.get_record(record_id),
+            "version": self.get_version(version_id),
+        }
+
     # ---------- review ----------
 
     def review_record(self, record_id: int, action: str) -> dict[str, Any]:
@@ -709,7 +772,11 @@ class CustomerStorage:
                 """
                 SELECT
                     COALESCE(SUM(earned_points), 0) AS earned_total,
-                    COALESCE(SUM(available_points), 0) AS available_total
+                    COALESCE(SUM(available_points), 0) AS available_total,
+                    COALESCE(SUM(
+                        CASE WHEN COALESCE(available_points, 0) > 0
+                             THEN 1 ELSE 0 END
+                    ), 0) AS credit_customer_count
                 FROM customer_records WHERE version_id = ?
                 """,
                 (version_id,),
@@ -797,6 +864,9 @@ class CustomerStorage:
             "earned_points_total": int(points_totals["earned_total"] or 0),
             "available_points_total": int(
                 points_totals["available_total"] or 0
+            ),
+            "credit_customer_count": int(
+                points_totals["credit_customer_count"] or 0
             ),
             "archive_total_rows": (
                 int(archive_row["total_rows"])

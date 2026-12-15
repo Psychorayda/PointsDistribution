@@ -220,6 +220,7 @@
           <span class="unit-switch-hint">1 箱 = 250 条</span>
         </div>
         <button id="resetFilters" class="btn btn-ghost" type="button">重置筛选与排序</button>
+        <button id="addRecordBtn" class="btn btn-primary" type="button" disabled>新增数据</button>
       </section>
 
       <section id="batchBar" class="batch-bar hidden" aria-label="批量操作">
@@ -300,6 +301,11 @@
               <input id="pointsShowAll" type="checkbox">
               <span>商品全量展示</span>
             </label>
+            <label class="points-toggle" for="pointsAutoTop">
+              <input id="pointsAutoTop" type="checkbox" checked>
+              <span>自动置顶</span>
+            </label>
+            <button id="pointsPrevPlan" class="btn btn-ghost" type="button">沿用上期方案</button>
             <button id="pointsResetFilters" class="btn btn-ghost" type="button">重置筛选与排序</button>
             <label class="points-cycle-field" for="pointsCycleSelect">
               <span>保存到</span>
@@ -392,7 +398,16 @@
               <input id="incentiveShowAll" type="checkbox">
               <span>商品全量展示</span>
             </label>
+            <label class="points-toggle" for="incentiveAutoTop">
+              <input id="incentiveAutoTop" type="checkbox" checked>
+              <span>自动置顶</span>
+            </label>
+            <button id="incentivePrevPlan" class="btn btn-ghost" type="button">沿用上期方案</button>
             <button id="incentiveResetFilters" class="btn btn-ghost" type="button">重置筛选与排序</button>
+            <label class="points-cycle-field" for="incentiveCycleSelect">
+              <span>保存到</span>
+              <select id="incentiveCycleSelect"></select>
+            </label>
             <span class="points-spacer"></span>
             <button id="incentiveRetry" class="btn btn-ghost hidden" type="button">重试生成本期</button>
             <button id="incentiveSave" class="btn btn-primary" type="button" disabled>保存本期积分</button>
@@ -905,6 +920,19 @@
       <div class="modal-actions">
         <button id="estimatePresetCancel" class="btn btn-ghost" type="button">取消</button>
         <button id="estimatePresetApply" class="btn btn-primary" type="button">应用为草稿</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="recordOverlay" class="modal-overlay hidden">
+    <div class="modal modal-wide record-modal" role="dialog" aria-modal="true" aria-labelledby="recordTitle">
+      <h2 id="recordTitle">新增数据</h2>
+      <p id="recordSubtitle">填写数据详细信息后保存到当前版本。</p>
+      <div id="recordFields" class="record-fields"></div>
+      <div id="recordError" class="settings-error hidden"></div>
+      <div class="modal-actions">
+        <button id="recordCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="recordConfirm" class="btn btn-primary" type="button">保存</button>
       </div>
     </div>
   </div>
