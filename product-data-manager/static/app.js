@@ -10542,7 +10542,27 @@
       btn.type = "button";
       btn.addEventListener("click", createEstimateScenario);
       els.estimateEmpty.append(btn);
+    } else if (context) {
+      const btn = estimateEl(
+        "button",
+        "btn btn-primary",
+        context.cycle ? "前往版本中心补齐数据" : "前往版本中心创建周期"
+      );
+      btn.type = "button";
+      btn.addEventListener("click", openVersionCenterForEstimate);
+      els.estimateEmpty.append(btn);
     }
+  }
+
+  function openVersionCenterForEstimate() {
+    const cycle = estimateState.context?.cycle || null;
+    const monthId = cycle?.parent_id || estimateState.context?.parent?.id || null;
+    const weekId = cycle?.id || null;
+    guardNavigation(() => {
+      centerState.monthId = monthId;
+      centerState.weekId = weekId;
+      activateModule("center");
+    });
   }
 
   function renderEstimateSummary() {
