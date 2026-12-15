@@ -15,39 +15,41 @@ BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 
 HEADERS = [
     "序号",
-    "优先级",
     "商品名称",
     "生产厂商",
     "价类",
     "价类细分",
     "批发价",
+    "价差",
     "亏损积分",
     "基础积分",
     "测算积分",
     "上期积分",
     "本期积分",
+    "优先级",
     "是否启用",
     "是否人工赋分",
 ]
 
 COLUMN_WIDTHS = {
     "序号": 7,
-    "优先级": 9,
     "商品名称": 34,
     "生产厂商": 14,
     "价类": 10,
     "价类细分": 11,
     "批发价": 11,
+    "价差": 11,
     "亏损积分": 10,
     "基础积分": 10,
     "测算积分": 10,
     "上期积分": 10,
     "本期积分": 10,
+    "优先级": 9,
     "是否启用": 10,
     "是否人工赋分": 13,
 }
 
-PRICE_HEADERS = {"批发价"}
+PRICE_HEADERS = {"批发价", "价差"}
 POINT_HEADERS = {
     "优先级",
     "亏损积分",
@@ -117,17 +119,18 @@ def build_product_point_export(
 def _row_values(entry: dict[str, Any]) -> list[Any]:
     return [
         entry.get("seq"),
-        entry.get("priority"),
         entry.get("name", ""),
         entry.get("manufacturer", ""),
         entry.get("price_class", ""),
         entry.get("price_subclass", ""),
         entry.get("wholesale_price"),
+        entry.get("spread"),
         entry.get("loss_points", 0),
         entry.get("base_points", 0),
         entry.get("estimated_points", 0),
         entry.get("previous_points", 0),
         entry.get("current_points", 0),
+        entry.get("priority"),
         "是" if entry.get("is_enabled") else "否",
         "是" if entry.get("is_manual") else "否",
     ]

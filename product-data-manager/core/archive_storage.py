@@ -643,6 +643,14 @@ class ArchiveStorage:
                 """,
                 (version_id,),
             ).fetchone()["count"]
+            national_collection_point_count = connection.execute(
+                """
+                SELECT COUNT(*) AS count FROM archive_records
+                WHERE version_id = ?
+                  AND TRIM(is_national_collection_point) = '是'
+                """,
+                (version_id,),
+            ).fetchone()["count"]
             combos = connection.execute(
                 """
                 SELECT market_dept, business_type, terminal_category,
@@ -673,6 +681,9 @@ class ArchiveStorage:
         return {
             **version,
             "cloud_pos_count": int(cloud_pos_count),
+            "national_collection_point_count": int(
+                national_collection_point_count
+            ),
             "market_depts": [dict(row) for row in market_depts],
             "business_types": [dict(row) for row in business_types],
             "terminal_categories": [dict(row) for row in terminal_categories],

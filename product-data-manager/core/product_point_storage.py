@@ -9,7 +9,11 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .formula_engine import FormulaError, evaluate_rounded
-from .point_formula_storage import PointFormulaStorage, snapshot_json
+from .point_formula_storage import (
+    DEFAULT_PRICE_CLASS_POINTS,
+    PointFormulaStorage,
+    snapshot_json,
+)
 from .storage import DEFAULT_DB_PATH, NotFoundError, _now
 
 PRICE_CLASS_GROUP = {
@@ -22,15 +26,27 @@ PRICE_CLASS_GROUP = {
     "四类": "四类烟",
 }
 
-CLASS_POINTS = {
-    "超一类": 4,
-    "高一类": 4,
-    "中一类": 3,
-    "普一类": 2,
-    "二类": 1,
-    "三类": 0,
-    "四类": 0,
-}
+CLASS_POINTS = dict(DEFAULT_PRICE_CLASS_POINTS)
+
+
+def _class_points_map(scheme: dict[str, Any]) -> dict[str, int]:
+    raw = scheme.get("price_class_points")
+    result = dict(DEFAULT_PRICE_CLASS_POINTS)
+    if not isinstance(raw, dict):
+        return result
+    for key in result:
+        value = raw.get(key)
+        if isinstance(value, bool):
+            continue
+        try:
+            number = int(value)
+            if isinstance(value, float) and float(number) != value:
+                continue
+        except (TypeError, ValueError):
+            continue
+        if number >= 0:
+            result[key] = number
+    return result
 
 
 class ProductPointError(Exception):
@@ -329,14 +345,13 @@ class ProductPointStorage:
 
         return self.get_version(version_id)
 
-    def _build_item(
+    def _compute_scores(
         self,
-        seq: int,
-        record: dict[str, Any],
+        wholesale: Decimal | None,
+        circulation: Decimal | None,
+        subclass: str,
         scheme: dict[str, Any],
     ) -> dict[str, Any]:
-        wholesale = _decimal(record.get("wholesale_price"))
-        circulation = _decimal(record.get("market_circulation_price"))
         spread: float | None = None
         spread_decimal = Decimal(0)
         price_missing = 0
@@ -349,8 +364,7 @@ class ProductPointStorage:
             )
             spread = float(spread_decimal)
 
-        subclass = str(record.get("price_class") or "").strip()
-        raw_class_points = CLASS_POINTS.get(subclass, 0)
+        raw_class_points = _class_points_map(scheme).get(subclass, 0)
         context = {
             "wholesale_price": wholesale or Decimal(0),
             "market_circulation_price": circulation or Decimal(0),
@@ -401,7 +415,28 @@ class ProductPointStorage:
             context,
             "培育价类测算积分",
         )
+        return {
+            "spread": spread,
+            "loss_points": loss_points,
+            "base_points": base_points,
+            "loss_based_points": loss_based_points,
+            "class_points": class_points,
+            "raw_class_points": raw_class_points,
+            "price_missing": price_missing,
+        }
 
+    def _build_item(
+        self,
+        seq: int,
+        record: dict[str, Any],
+        scheme: dict[str, Any],
+    ) -> dict[str, Any]:
+        wholesale = _decimal(record.get("wholesale_price"))
+        circulation = _decimal(record.get("market_circulation_price"))
+        subclass = str(record.get("price_class") or "").strip()
+        scores = self._compute_scores(
+            wholesale, circulation, subclass, scheme
+        )
         return {
             "seq": seq,
             "price_record_id": record.get("id"),
@@ -417,14 +452,129 @@ class ProductPointStorage:
             "market_circulation_price": (
                 float(circulation) if circulation is not None else None
             ),
-            "spread": spread,
-            "loss_points": loss_points,
-            "base_points": base_points,
-            "loss_based_points": loss_based_points,
-            "class_points": class_points,
-            "raw_class_points": raw_class_points,
-            "price_missing": price_missing,
+            **scores,
         }
+
+    def recalculate_latest_with_scheme(
+        self, scheme: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        now = _now()
+        with self._connection() as connection:
+            version_row = connection.execute(
+                """
+                SELECT * FROM product_point_versions
+                ORDER BY version_key DESC, id DESC
+                LIMIT 1
+                """
+            ).fetchone()
+            if version_row is None:
+                return None
+            version_id = int(version_row["id"])
+            item_rows = connection.execute(
+                "SELECT * FROM product_point_items "
+                "WHERE version_id = ? ORDER BY seq, id",
+                (version_id,),
+            ).fetchall()
+            scores_by_item: dict[int, dict[str, Any]] = {}
+            for row in item_rows:
+                scores = self._compute_scores(
+                    _decimal(row["wholesale_price"]),
+                    _decimal(row["market_circulation_price"]),
+                    str(row["price_subclass"] or "").strip(),
+                    scheme,
+                )
+                item_id = int(row["id"])
+                scores_by_item[item_id] = scores
+                connection.execute(
+                    """
+                    UPDATE product_point_items SET
+                        spread = ?, loss_points = ?, base_points = ?,
+                        loss_based_points = ?, class_points = ?,
+                        raw_class_points = ?, price_missing = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        scores["spread"],
+                        scores["loss_points"],
+                        scores["base_points"],
+                        scores["loss_based_points"],
+                        scores["class_points"],
+                        scores["raw_class_points"],
+                        scores["price_missing"],
+                        item_id,
+                    ),
+                )
+            connection.execute(
+                """
+                UPDATE product_point_versions SET
+                    margin_rate = ?, formula_scheme_id = ?,
+                    formula_scheme_name = ?, formula_revision = ?,
+                    formula_snapshot = ?
+                WHERE id = ?
+                """,
+                (
+                    float(scheme.get("margin_rate") or 0),
+                    scheme.get("id"),
+                    str(scheme.get("name") or ""),
+                    int(scheme.get("revision") or 1),
+                    snapshot_json(scheme),
+                    version_id,
+                ),
+            )
+            today = date.today().isoformat()
+            small = connection.execute(
+                """
+                SELECT * FROM product_point_small_versions
+                WHERE version_id = ? AND version_date = ?
+                """,
+                (version_id, today),
+            ).fetchone()
+            updated_entries = 0
+            if small is not None:
+                small_id = int(small["id"])
+                entries = connection.execute(
+                    "SELECT * FROM product_point_entries "
+                    "WHERE small_version_id = ?",
+                    (small_id,),
+                ).fetchall()
+                for entry in entries:
+                    scores = scores_by_item.get(int(entry["item_id"]))
+                    if scores is None:
+                        continue
+                    is_manual = bool(entry["is_manual"])
+                    estimated = (
+                        scores["loss_based_points"]
+                        if is_manual
+                        else scores["class_points"]
+                    )
+                    current = (
+                        int(entry["current_points"])
+                        if is_manual
+                        else estimated
+                    )
+                    connection.execute(
+                        """
+                        UPDATE product_point_entries SET
+                            estimated_points = ?, current_points = ?
+                        WHERE id = ?
+                        """,
+                        (estimated, current, int(entry["id"])),
+                    )
+                    updated_entries += 1
+                connection.execute(
+                    """
+                    UPDATE product_point_small_versions
+                    SET revision = revision + 1, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, small_id),
+                )
+            return {
+                "version_id": version_id,
+                "version_key": version_row["version_key"],
+                "item_count": len(item_rows),
+                "updated_entries": updated_entries,
+            }
 
     def _evaluate_point(
         self,

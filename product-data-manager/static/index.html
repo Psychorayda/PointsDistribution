@@ -15,6 +15,11 @@
           <strong>数据管理</strong>
           <span>本地版 · 商品 / 积分 / 档案 / 库存 / 价格</span>
         </div>
+        <button id="sidebarToggle" class="sidebar-toggle" type="button" aria-label="收起导航栏" aria-expanded="true" title="收起导航栏">
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+            <path d="M15 5 8 12l7 7" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
       </div>
 
       <div class="module-switch" role="tablist" aria-label="数据模块">
@@ -131,9 +136,20 @@
 
     <main class="main">
       <header class="topbar">
-        <div class="title-block">
-          <h1 id="versionTitle">数据管理</h1>
-          <p id="versionMeta">请选择模块并上传或选择一个数据版本</p>
+        <div class="topbar-left">
+          <div class="nav-trail">
+            <button id="navBack" class="nav-back" type="button" aria-label="返回上一级" title="返回上一级">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path d="M14.5 6 8.5 12l6 6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+              <span>返回</span>
+            </button>
+            <nav id="breadcrumb" class="breadcrumb" aria-label="面包屑导航"></nav>
+          </div>
+          <div class="title-block">
+            <h1 id="versionTitle">数据管理</h1>
+            <p id="versionMeta">请选择模块并上传或选择一个数据版本</p>
+          </div>
         </div>
         <button id="exportBtn" class="btn btn-primary" type="button" disabled>
           <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
@@ -665,6 +681,14 @@
                   </label>
                   <span class="settings-hint">消耗率 105% 等价于公式中的 1.05</span>
                 </div>
+
+                <section class="formula-class-points">
+                  <div class="formula-class-head">
+                    <h3>价类基础分</h3>
+                    <span class="settings-hint">按价类细分配置；仅修改价类基础分将覆盖当前版本，并立即重算最新商品积分大版本</span>
+                  </div>
+                  <div id="formulaPriceClassPoints" class="formula-class-grid"></div>
+                </section>
 
                 <div id="formulaSections" class="formula-sections"></div>
                 <div id="formulaError" class="settings-error hidden"></div>

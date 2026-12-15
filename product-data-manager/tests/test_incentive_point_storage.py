@@ -116,6 +116,7 @@ class IncentivePointStorageTests(unittest.TestCase):
 
         self.assertTrue(detail["has_version"])
         self.assertTrue(detail["editable"])
+        self.assertEqual(detail["nurture_version"]["item_count"], 6)
         self.assertEqual(len(detail["entries"]), 4)
         entries = {entry["name"]: entry for entry in detail["entries"]}
 

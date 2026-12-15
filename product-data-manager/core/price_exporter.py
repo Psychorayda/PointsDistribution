@@ -16,23 +16,42 @@ BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 TEXT_COLUMNS = {"卷烟条码"}
 
 COLUMN_WIDTHS = {
+    "序号": 9,
     "原行号": 9,
     "工业企业": 14,
     "卷烟名称": 34,
     "卷烟条码": 16,
     "价类细分": 11,
-    "高端烟": 9,
-    "高价位烟": 10,
     "批发价": 11,
     "建议零售价": 12,
-    "条零售价": 12,
-    "条流通价": 12,
+    "当月零售价": 12,
+    "当月流通价": 12,
     "批零价差": 11,
     "流通价差": 11,
     "价格关系": 10,
+    "状态": 10,
     "异常原因": 38,
-    "审核状态": 20,
 }
+
+RESULT_HEADERS = [
+    "序号",
+    "工业企业",
+    "卷烟名称",
+    "卷烟条码",
+    "价类细分",
+    "批发价",
+    "建议零售价",
+    "当月零售价",
+    "当月流通价",
+    "批零价差",
+    "流通价差",
+    "价格关系",
+    "状态",
+]
+
+
+def _status(row: dict[str, Any]) -> str:
+    return "待审核" if row.get("review_status") == "待审核" else "正常"
 
 
 def build_price_export(
@@ -40,55 +59,30 @@ def build_price_export(
     normal_rows: list[dict[str, Any]],
     anomaly_rows: list[dict[str, Any]],
 ) -> bytes:
-    month = _month_label(version.get("version_key", ""))
-    retail_header = f"{month}月条零售价" if month else "当月条零售价"
-    circulation_header = (
-        f"{month}月条流通价" if month else "当月条流通价"
-    )
-
-    result_headers = [
-        "工业企业",
-        "卷烟名称",
-        "卷烟条码",
-        "价类细分",
-        "高端烟",
-        "高价位烟",
-        "批发价",
-        "建议零售价",
-        retail_header,
-        circulation_header,
-        "批零价差",
-        "流通价差",
-        "价格关系",
-    ]
-    anomaly_headers = ["原行号", *result_headers, "异常原因", "审核状态"]
+    anomaly_headers = ["原行号", *RESULT_HEADERS[1:], "异常原因"]
 
     workbook = Workbook()
     result_sheet = workbook.active
     result_sheet.title = "清洗结果"
     _write_sheet(
         result_sheet,
-        result_headers,
+        RESULT_HEADERS,
         [_export_values(row) for row in normal_rows],
     )
 
     anomaly_sheet = workbook.create_sheet("异常明细")
-    anomaly_values = []
-    for row in anomaly_rows:
-        status = (
-            "待审核"
-            if row.get("review_status") == "待审核"
-            else "已排除异常（已恢复正常）"
-        )
-        anomaly_values.append(
+    _write_sheet(
+        anomaly_sheet,
+        anomaly_headers,
+        [
             [
                 row.get("row_no"),
-                *_export_values(row),
+                *_export_values(row)[1:],
                 row.get("anomaly_reasons", ""),
-                status,
             ]
-        )
-    _write_sheet(anomaly_sheet, anomaly_headers, anomaly_values)
+            for row in anomaly_rows
+        ],
+    )
 
     buffer = BytesIO()
     workbook.save(buffer)
@@ -97,12 +91,11 @@ def build_price_export(
 
 def _export_values(row: dict[str, Any]) -> list[Any]:
     return [
+        row.get("row_no"),
         row.get("manufacturer", ""),
         row.get("name", ""),
         row.get("barcode", ""),
         row.get("price_class", ""),
-        row.get("is_high_end", ""),
-        row.get("is_high_price", ""),
         row.get("wholesale_price"),
         row.get("suggested_retail_price"),
         row.get("market_retail_price"),
@@ -110,6 +103,7 @@ def _export_values(row: dict[str, Any]) -> list[Any]:
         row.get("retail_wholesale_diff"),
         row.get("circulation_wholesale_diff"),
         row.get("price_relation", ""),
+        _status(row),
     ]
 
 
@@ -155,12 +149,3 @@ def _write_sheet(
         worksheet.freeze_panes = "A2"
         worksheet.auto_filter.ref = worksheet.dimensions
     worksheet.row_dimensions[1].height = 22
-
-
-def _month_label(version_key: str) -> str:
-    parts = str(version_key or "").split("-")
-    if len(parts) == 2 and parts[1].isdigit():
-        month = int(parts[1])
-        if 1 <= month <= 12:
-            return str(month)
-    return ""

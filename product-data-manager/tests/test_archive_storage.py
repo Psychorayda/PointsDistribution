@@ -169,6 +169,16 @@ class ArchiveStorageTests(unittest.TestCase):
         self.assertEqual(len(summary["terminal_categories"]), 2)
         self.assertEqual(len(summary["business_districts"]), 2)
         self.assertEqual(summary["cloud_pos_count"], 0)
+        self.assertEqual(summary["national_collection_point_count"], 0)
+
+    def test_national_collection_point_count(self) -> None:
+        point_row = archive_row(
+            "341602123485", "国采点客户", "0613416000024"
+        )
+        point_row[20] = "是"
+        version = self._seed([point_row])
+        summary = self.storage.get_summary(version["id"])
+        self.assertEqual(summary["national_collection_point_count"], 1)
 
     def test_delete_version_cascades(self) -> None:
         version = self._seed(
