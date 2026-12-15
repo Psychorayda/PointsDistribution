@@ -483,6 +483,65 @@ class Storage:
             raise NotFoundError(f"记录 {product_id} 不存在")
         return dict(row)
 
+    def add_product(
+        self, version_id: int, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        self.get_version(version_id)
+        code = str(payload.get("code") or "").strip()
+        name = str(payload.get("name") or "").strip()
+        if not code or not name:
+            raise ValueError("卷烟编码和卷烟名称为必填项")
+
+        def text(key: str) -> str:
+            value = payload.get(key)
+            return "" if value is None else str(value).strip()
+
+        def number(key: str) -> float | None:
+            value = payload.get(key)
+            if value is None or value == "":
+                return None
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return None
+
+        with self._connection() as connection:
+            max_row = connection.execute(
+                "SELECT COALESCE(MAX(row_no), 0) AS row_no FROM products "
+                "WHERE version_id = ?",
+                (version_id,),
+            ).fetchone()
+            cursor = connection.execute(
+                """
+                INSERT INTO products (
+                    version_id, row_no, code, name, manufacturer, brand,
+                    pack_barcode, carton_barcode, transfer_price,
+                    wholesale_price, retail_price, price_class,
+                    anomaly_reasons, review_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '正常')
+                """,
+                (
+                    version_id,
+                    int(max_row["row_no"] or 0) + 1,
+                    code,
+                    name,
+                    text("manufacturer"),
+                    text("brand"),
+                    text("pack_barcode"),
+                    text("carton_barcode"),
+                    number("transfer_price"),
+                    number("wholesale_price"),
+                    number("retail_price"),
+                    text("price_class"),
+                ),
+            )
+            product_id = int(cursor.lastrowid)
+            self._refresh_stats(connection, version_id)
+        return {
+            "product": self.get_product(product_id),
+            "version": self.get_version(version_id),
+        }
+
     # ---------- review ----------
 
     def review_product(self, product_id: int, action: str) -> dict[str, Any]:

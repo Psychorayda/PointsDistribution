@@ -39,7 +39,10 @@ PERCENT_COLUMNS = {"占比", "变化率"}
 
 
 def _status(row: dict[str, Any]) -> str:
-    return "待审核" if row.get("review_status") == "待审核" else "正常"
+    status = row.get("review_status") or "正常"
+    if status in ("待审核", "缺失"):
+        return status
+    return "正常"
 
 
 def _unit_headers(unit: str) -> list[str]:

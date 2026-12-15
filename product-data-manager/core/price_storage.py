@@ -9,7 +9,14 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from .filtering import apply_filters
-from .price_cleaner import PriceCleanResult
+from .master_link import get_product_version_records
+from .price_cleaner import (
+    BARCODE_PATTERN,
+    HIGH_END_CLASSES,
+    HIGH_PRICE_CLASSES,
+    PRICE_CLASSES,
+    PriceCleanResult,
+)
 from .storage import (
     DEFAULT_DB_PATH,
     NotFoundError,
@@ -128,7 +135,88 @@ class PriceStorage:
                 ).fetchall()
             ]
             for version_id in version_ids:
+                self._ensure_missing_products(connection, version_id)
                 self._refresh_stats(connection, version_id)
+
+    def ensure_missing_products(self, version_id: int) -> int:
+        """把商品信息中缺失采集价格的商品补齐为“缺失”记录。"""
+        with self._connection() as connection:
+            added = self._ensure_missing_products(connection, version_id)
+            if added:
+                self._refresh_stats(connection, version_id)
+            return added
+
+    def _ensure_missing_products(
+        self, connection: sqlite3.Connection, version_id: int
+    ) -> int:
+        version_row = connection.execute(
+            "SELECT * FROM price_versions WHERE id = ?",
+            (version_id,),
+        ).fetchone()
+        if version_row is None:
+            return 0
+        product_version, products = get_product_version_records(
+            connection, dict(version_row).get("cycle_id")
+        )
+        if product_version is None or not products:
+            return 0
+        existing = {
+            str(row["barcode"] or "").strip()
+            for row in connection.execute(
+                "SELECT barcode FROM price_records WHERE version_id = ?",
+                (version_id,),
+            ).fetchall()
+        }
+        max_row_row = connection.execute(
+            "SELECT COALESCE(MAX(row_no), 0) AS row_no FROM price_records "
+            "WHERE version_id = ?",
+            (version_id,),
+        ).fetchone()
+        next_row_no = int(max_row_row["row_no"] or 0) + 1
+        values = []
+        for product in products:
+            barcode = str(
+                product.get("carton_barcode")
+                or product.get("pack_barcode")
+                or product.get("code")
+                or ""
+            ).strip()
+            if not barcode or barcode in existing:
+                continue
+            existing.add(barcode)
+            values.append(
+                (
+                    version_id,
+                    next_row_no,
+                    str(product.get("manufacturer") or "").strip(),
+                    str(product.get("name") or "").strip(),
+                    barcode,
+                    str(product.get("price_class") or "").strip(),
+                    "",
+                    "",
+                    None,
+                    None,
+                    None,
+                    None,
+                    "",
+                    "缺失",
+                )
+            )
+            next_row_no += 1
+        if values:
+            connection.executemany(
+                """
+                INSERT INTO price_records (
+                    version_id, row_no, manufacturer, name, barcode,
+                    price_class, is_high_end, is_high_price,
+                    wholesale_price, suggested_retail_price,
+                    market_retail_price, market_circulation_price,
+                    anomaly_reasons, review_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                values,
+            )
+        return len(values)
 
     def _migrate_retail_rule(self, connection: sqlite3.Connection) -> None:
         """零售价低于批发价不再视为异常，清理历史原因标记。"""
@@ -311,6 +399,8 @@ class PriceStorage:
     ) -> dict[str, Any]:
         self.get_version(version_id)
         with self._connection() as connection:
+            if self._ensure_missing_products(connection, version_id):
+                self._refresh_stats(connection, version_id)
             records = [
                 dict(row)
                 for row in connection.execute(
@@ -359,6 +449,8 @@ class PriceStorage:
                     matched = True
                 if "pending" in statuses and item["review_status"] == "待审核":
                     matched = True
+                if "missing" in statuses and item["review_status"] == "缺失":
+                    matched = True
                 if "cleared" in statuses and item["anomaly_cleared"]:
                     matched = True
                 if not matched:
@@ -387,6 +479,8 @@ class PriceStorage:
     def get_all_records(self, version_id: int) -> list[dict[str, Any]]:
         self.get_version(version_id)
         with self._connection() as connection:
+            if self._ensure_missing_products(connection, version_id):
+                self._refresh_stats(connection, version_id)
             records = [
                 dict(row)
                 for row in connection.execute(
@@ -410,6 +504,104 @@ class PriceStorage:
         if row is None:
             raise NotFoundError(f"价格记录 {record_id} 不存在")
         return self._enrich([dict(row)])[0]
+
+    def add_record(
+        self, version_id: int, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        version = self.get_version(version_id)
+        values = _normalize_price_payload(payload)
+        reasons, status = _evaluate_price_record(values)
+        with self._connection() as connection:
+            max_row = connection.execute(
+                "SELECT COALESCE(MAX(row_no), 0) AS row_no FROM price_records "
+                "WHERE version_id = ?",
+                (version_id,),
+            ).fetchone()
+            cursor = connection.execute(
+                """
+                INSERT INTO price_records (
+                    version_id, row_no, manufacturer, name, barcode,
+                    price_class, is_high_end, is_high_price,
+                    wholesale_price, suggested_retail_price,
+                    market_retail_price, market_circulation_price,
+                    anomaly_reasons, review_status
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    version_id,
+                    int(max_row["row_no"] or 0) + 1,
+                    values["manufacturer"],
+                    values["name"],
+                    values["barcode"],
+                    values["price_class"],
+                    values["is_high_end"],
+                    values["is_high_price"],
+                    values["wholesale_price"],
+                    values["suggested_retail_price"],
+                    values["market_retail_price"],
+                    values["market_circulation_price"],
+                    reasons,
+                    status,
+                ),
+            )
+            record_id = int(cursor.lastrowid)
+            self._refresh_stats(connection, version_id)
+        return {"record": self.get_record(record_id), "version": self.get_version(version_id)}
+
+    def update_record(
+        self, record_id: int, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        with self._connection() as connection:
+            row = connection.execute(
+                f"SELECT {_RECORD_COLUMNS} FROM price_records WHERE id = ?",
+                (record_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"价格记录 {record_id} 不存在")
+            current = dict(row)
+            merged = {key: current.get(key) for key in (
+                "manufacturer", "name", "barcode", "price_class",
+                "is_high_end", "is_high_price", "wholesale_price",
+                "suggested_retail_price", "market_retail_price",
+                "market_circulation_price",
+            )}
+            for key in merged:
+                if key in payload:
+                    merged[key] = payload.get(key)
+            values = _normalize_price_payload(merged)
+            reasons, status = _evaluate_price_record(values)
+            connection.execute(
+                """
+                UPDATE price_records SET
+                    manufacturer = ?, name = ?, barcode = ?,
+                    price_class = ?, is_high_end = ?, is_high_price = ?,
+                    wholesale_price = ?, suggested_retail_price = ?,
+                    market_retail_price = ?, market_circulation_price = ?,
+                    anomaly_reasons = ?, review_status = ?
+                WHERE id = ?
+                """,
+                (
+                    values["manufacturer"],
+                    values["name"],
+                    values["barcode"],
+                    values["price_class"],
+                    values["is_high_end"],
+                    values["is_high_price"],
+                    values["wholesale_price"],
+                    values["suggested_retail_price"],
+                    values["market_retail_price"],
+                    values["market_circulation_price"],
+                    reasons,
+                    status,
+                    record_id,
+                ),
+            )
+            version_id = int(current["version_id"])
+            self._refresh_stats(connection, version_id)
+        return {
+            "record": self.get_record(record_id),
+            "version": self.get_version(version_id),
+        }
 
     def get_history(self, barcode: str) -> list[dict[str, Any]]:
         barcode = str(barcode or "").strip()
@@ -561,6 +753,16 @@ class PriceStorage:
     def get_summary(self, version_id: int) -> dict[str, Any]:
         version = self.get_version(version_id)
         with self._connection() as connection:
+            if self._ensure_missing_products(connection, version_id):
+                self._refresh_stats(connection, version_id)
+                version = self.get_version(version_id)
+            missing_count = connection.execute(
+                """
+                SELECT COUNT(*) AS count FROM price_records
+                WHERE version_id = ? AND review_status = '缺失'
+                """,
+                (version_id,),
+            ).fetchone()["count"]
             pending_reasons = connection.execute(
                 """
                 SELECT anomaly_reasons FROM price_records
@@ -608,6 +810,7 @@ class PriceStorage:
 
         return {
             **version,
+            "missing_count": int(missing_count or 0),
             "manufacturers": [dict(row) for row in manufacturers],
             "price_classes": [dict(row) for row in price_classes],
             "filter_options": [dict(row) for row in combos],
@@ -771,12 +974,113 @@ def _pct(diff: float | None, base: Any) -> float | None:
 
 def _relation_label(diff: float | None) -> str | None:
     if diff is None:
-        return None
+        return "未知"
     if diff < 0:
         return "倒挂"
     if diff > 0:
         return "溢价"
     return "持平"
+
+
+def _parse_optional_price(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return round(float(value), 6)
+    except (TypeError, ValueError):
+        return None
+
+
+def _normalize_price_payload(payload: dict[str, Any]) -> dict[str, Any]:
+    def text(key: str) -> str:
+        value = payload.get(key)
+        return "" if value is None else str(value).strip()
+
+    return {
+        "manufacturer": text("manufacturer"),
+        "name": text("name"),
+        "barcode": text("barcode"),
+        "price_class": text("price_class"),
+        "is_high_end": text("is_high_end"),
+        "is_high_price": text("is_high_price"),
+        "wholesale_price": _parse_optional_price(payload.get("wholesale_price")),
+        "suggested_retail_price": _parse_optional_price(
+            payload.get("suggested_retail_price")
+        ),
+        "market_retail_price": _parse_optional_price(
+            payload.get("market_retail_price")
+        ),
+        "market_circulation_price": _parse_optional_price(
+            payload.get("market_circulation_price")
+        ),
+    }
+
+
+def _evaluate_price_record(values: dict[str, Any]) -> tuple[str, str]:
+    required_prices = (
+        values["wholesale_price"],
+        values["suggested_retail_price"],
+        values["market_retail_price"],
+        values["market_circulation_price"],
+    )
+    if any(value is None for value in required_prices):
+        return "", "缺失"
+
+    reasons: list[str] = []
+    if not values["manufacturer"]:
+        reasons.append("工业企业为空")
+    if not values["name"]:
+        reasons.append("名称为空")
+    barcode = values["barcode"]
+    if not barcode:
+        reasons.append("条码为空")
+    elif not BARCODE_PATTERN.match(barcode):
+        reasons.append(f"条码格式错误（{barcode}）")
+    price_class = values["price_class"]
+    if not price_class:
+        reasons.append("价类为空")
+    elif price_class not in PRICE_CLASSES:
+        reasons.append(f"价类不在标准范围（{price_class}）")
+
+    for label, key in (
+        ("批发价", "wholesale_price"),
+        ("建议零售价", "suggested_retail_price"),
+        ("当月零售价", "market_retail_price"),
+        ("当月流通价", "market_circulation_price"),
+    ):
+        if values[key] is not None and float(values[key]) <= 0:
+            reasons.append(f"{label}为非正数")
+
+    if (
+        values["suggested_retail_price"] is not None
+        and values["wholesale_price"] is not None
+        and float(values["suggested_retail_price"])
+        < float(values["wholesale_price"])
+    ):
+        reasons.append("建议零售价低于批发价")
+    if (
+        values["market_retail_price"] is not None
+        and values["market_circulation_price"] is not None
+        and float(values["market_circulation_price"])
+        > float(values["market_retail_price"])
+    ):
+        reasons.append("当月流通价高于零售价")
+
+    if price_class in PRICE_CLASSES:
+        is_high_end = values["is_high_end"] or (
+            "是" if price_class in HIGH_END_CLASSES else "否"
+        )
+        is_high_price = values["is_high_price"] or (
+            "是" if price_class in HIGH_PRICE_CLASSES else "否"
+        )
+        values["is_high_end"] = is_high_end
+        values["is_high_price"] = is_high_price
+        if (is_high_end == "是") != (price_class in HIGH_END_CLASSES):
+            reasons.append("高端烟标记与价类不一致")
+        if (is_high_price == "是") != (price_class in HIGH_PRICE_CLASSES):
+            reasons.append("高价位烟标记与价类不一致")
+
+    return "；".join(dict.fromkeys(reasons)), "待审核" if reasons else "正常"
 
 
 def _retail_relation_label(diff: float | None) -> str | None:
@@ -798,6 +1102,8 @@ def _match_relation(item: dict[str, Any], relation: str) -> bool:
         return item["price_relation"] == "溢价"
     if relation == "flat":
         return item["price_relation"] == "持平"
+    if relation == "unknown":
+        return item["price_relation"] == "未知"
     if relation == "retail_below":
         diff = item.get("retail_wholesale_diff")
         return diff is not None and diff < 0

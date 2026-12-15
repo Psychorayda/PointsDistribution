@@ -9,6 +9,7 @@ from typing import Any, Iterator
 
 from .filtering import apply_filters
 from .inventory_cleaner import InventoryCleanResult
+from .master_link import get_product_version_records
 from .storage import (
     DEFAULT_DB_PATH,
     NotFoundError,
@@ -223,6 +224,7 @@ class InventoryStorage:
                     (version_id,),
                 ).fetchall()
             ]
+            records = self._merge_with_master(connection, version, records)
             previous = self._previous_version(connection, version)
             prev_map = (
                 self._qty_map(connection, previous["id"]) if previous else {}
@@ -250,6 +252,8 @@ class InventoryStorage:
                 if "normal" in statuses and item["review_status"] == "正常":
                     matched = True
                 if "pending" in statuses and item["review_status"] == "待审核":
+                    matched = True
+                if "missing" in statuses and item["review_status"] == "缺失":
                     matched = True
                 if "cleared" in statuses and item["anomaly_cleared"]:
                     matched = True
@@ -291,6 +295,7 @@ class InventoryStorage:
                     (version_id,),
                 ).fetchall()
             ]
+            records = self._merge_with_master(connection, version, records)
             previous = self._previous_version(connection, version)
             prev_map = (
                 self._qty_map(connection, previous["id"]) if previous else {}
@@ -308,6 +313,44 @@ class InventoryStorage:
         if row is None:
             raise NotFoundError(f"库存记录 {record_id} 不存在")
         return dict(row)
+
+    def add_record(
+        self, version_id: int, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        self.get_version(version_id)
+        code = str(payload.get("code") or "").strip()
+        name = str(payload.get("name") or "").strip()
+        if not code or not name:
+            raise ValueError("卷烟编码和卷烟名称为必填项")
+        raw_qty = payload.get("qty")
+        if raw_qty is None or raw_qty == "":
+            qty = 0.0
+        else:
+            try:
+                qty = float(raw_qty)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("总可用数必须为数字") from exc
+        with self._connection() as connection:
+            max_row = connection.execute(
+                "SELECT COALESCE(MAX(row_no), 0) AS row_no FROM inventory_records "
+                "WHERE version_id = ?",
+                (version_id,),
+            ).fetchone()
+            cursor = connection.execute(
+                """
+                INSERT INTO inventory_records (
+                    version_id, row_no, code, name, qty,
+                    anomaly_reasons, review_status
+                ) VALUES (?, ?, ?, ?, ?, '', '正常')
+                """,
+                (version_id, int(max_row["row_no"] or 0) + 1, code, name, qty),
+            )
+            record_id = int(cursor.lastrowid)
+            self._refresh_stats(connection, version_id)
+        return {
+            "record": self.get_record(record_id),
+            "version": self.get_version(version_id),
+        }
 
     def get_history(self, code: str) -> list[dict[str, Any]]:
         code = str(code or "").strip()
@@ -490,6 +533,30 @@ class InventoryStorage:
                 """,
                 (version_id,),
             ).fetchone()["count"]
+            try:
+                product_version, products = get_product_version_records(
+                    connection, version.get("cycle_id")
+                )
+            except sqlite3.OperationalError:
+                product_version, products = None, []
+            missing_count = 0
+            product_total = int(version.get("total_rows") or 0)
+            if product_version is not None and products:
+                product_total = len(products)
+                record_codes = {
+                    str(row["code"] or "").strip()
+                    for row in connection.execute(
+                        "SELECT code FROM inventory_records WHERE version_id = ?",
+                        (version_id,),
+                    ).fetchall()
+                }
+                missing_count = sum(
+                    1
+                    for product in products
+                    if str(product.get("code") or "").strip()
+                    and str(product.get("code") or "").strip()
+                    not in record_codes
+                )
 
         reason_counter: Counter[str] = Counter()
         for row in pending_reasons:
@@ -522,6 +589,8 @@ class InventoryStorage:
                 len(prev_codes - current_codes) if previous else 0
             ),
             "in_stock_count": int(in_stock_count or 0),
+            "missing_count": int(missing_count),
+            "product_total": int(product_total or 0),
             "reason_counts": [
                 {"reason": reason, "count": count}
                 for reason, count in reason_counter.most_common()
@@ -529,6 +598,52 @@ class InventoryStorage:
         }
 
     # ---------- helpers ----------
+
+    def _merge_with_master(
+        self,
+        connection: sqlite3.Connection,
+        version: dict[str, Any],
+        records: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        try:
+            product_version, products = get_product_version_records(
+                connection, version.get("cycle_id")
+            )
+        except sqlite3.OperationalError:
+            product_version, products = None, []
+        if product_version is None or not products:
+            return records
+        existing_codes = {
+            str(record.get("code") or "").strip()
+            for record in records
+            if str(record.get("code") or "").strip()
+        }
+        max_row = max(
+            [int(record.get("row_no") or 0) for record in records] or [0]
+        )
+        merged = list(records)
+        for product in products:
+            code = str(product.get("code") or "").strip()
+            if not code or code in existing_codes:
+                continue
+            existing_codes.add(code)
+            max_row += 1
+            merged.append(
+                {
+                    "id": -int(product.get("id") or 0),
+                    "version_id": version.get("id"),
+                    "row_no": max_row,
+                    "code": code,
+                    "name": str(product.get("name") or ""),
+                    "qty": 0,
+                    "anomaly_reasons": "",
+                    "review_status": "缺失",
+                    "anomaly_cleared": 0,
+                    "reviewed_at": None,
+                    "is_missing": True,
+                }
+            )
+        return merged
 
     def _previous_version(
         self, connection: sqlite3.Connection, current: dict[str, Any]
@@ -581,6 +696,10 @@ class InventoryStorage:
                 else None
             )
             item["has_prev"] = has_prev
+            item["is_missing"] = bool(
+                item.get("is_missing")
+                or item.get("review_status") == "缺失"
+            )
             prev_qty = (
                 prev_map.get(item["code"])
                 if has_prev and item["code"]

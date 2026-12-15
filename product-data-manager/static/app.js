@@ -16,6 +16,11 @@
     { value: "cleared", label: "已排除异常" },
   ];
 
+  const STATUS_FILTER_OPTIONS_WITH_MISSING = [
+    ...STATUS_FILTER_OPTIONS,
+    { value: "missing", label: "缺失" },
+  ];
+
   const TAG_OPTIONS = [
     { value: "培育", label: "培育" },
     { value: "激励", label: "激励" },
@@ -47,6 +52,7 @@
     { value: "inversion", label: "倒挂（流通<批发）" },
     { value: "premium", label: "溢价（流通>批发）" },
     { value: "flat", label: "持平（流通=批发）" },
+    { value: "unknown", label: "未知" },
     { value: "retail_below", label: "零售低于批发" },
   ];
 
@@ -567,16 +573,13 @@
       summaryCards: (summary) => {
         const total = Number(summary.total_rows || 0);
         const pending = Number(summary.pending_rows || 0);
-        const archiveTotal = Number(summary.archive_total_rows || 0);
-        const archiveHint = archiveTotal > 0
-          ? `占客户档案数据 ${formatRatio(total, archiveTotal)}`
-          : "暂无关联客户档案数据";
+        const creditCustomers = Number(summary.credit_customer_count || 0);
         return [
           {
-            label: "总客户数",
-            value: total,
+            label: "积分客户数",
+            value: creditCustomers,
             tone: "",
-            hint: archiveHint,
+            hint: `占比总客户数 ${formatRatio(creditCustomers, total)}`,
           },
           {
             label: "待审核异常",
@@ -988,7 +991,7 @@
           key: "status",
           label: "状态",
           kind: "static",
-          options: STATUS_FILTER_OPTIONS,
+          options: STATUS_FILTER_OPTIONS_WITH_MISSING,
         },
       ],
       columns: [
@@ -1095,7 +1098,7 @@
       summaryCards: (summary) => {
         const hasPrev = Boolean(summary.prev_version_key);
         const delta = summary.delta_total;
-        const totalRows = Number(summary.total_rows || 0);
+        const totalRows = Number(summary.product_total || summary.total_rows || 0);
         const pending = Number(summary.pending_rows || 0);
         const inStock = Number(summary.in_stock_count || 0);
         const unit = inventoryUnitLabel();
@@ -1231,6 +1234,7 @@
             { value: "inversion", label: "倒挂（流通<批发）" },
             { value: "premium", label: "溢价（流通>批发）" },
             { value: "flat", label: "持平（流通=批发）" },
+            { value: "unknown", label: "未知" },
             { value: "retail_below", label: "零售低于批发" },
           ],
         },
@@ -1238,7 +1242,7 @@
           key: "status",
           label: "状态",
           kind: "static",
-          options: STATUS_FILTER_OPTIONS,
+          options: STATUS_FILTER_OPTIONS_WITH_MISSING,
         },
       ],
       columns: [
@@ -1354,7 +1358,7 @@
       ],
       summaryCards: (summary) => {
         const total = Number(summary.total_rows || 0);
-        const pending = Number(summary.pending_rows || 0);
+        const missing = Number(summary.missing_count || 0);
         const inversion = Number(summary.inversion_count || 0);
         const premium = Number(summary.premium_count || 0);
         return [
@@ -1365,10 +1369,10 @@
             hint: "当前版本全部商品",
           },
           {
-            label: "待审核异常",
-            value: pending,
+            label: "缺失价格商品",
+            value: missing,
             tone: "red",
-            hint: `占比 ${formatRatio(pending, total)}`,
+            hint: `占比 ${formatRatio(missing, total)}`,
           },
           {
             label: "倒挂商品数",
@@ -1448,6 +1452,108 @@
     },
   };
 
+  const ADD_RECORD_CONFIGS = {
+    product: {
+      title: "新增商品信息",
+      subtitle: "填写商品详细信息，保存后新增到当前商品信息版本。",
+      endpoint: (versionId) => `/api/versions/${versionId}/products/add`,
+      fields: [
+        { key: "code", label: "卷烟编码", required: true },
+        { key: "name", label: "卷烟名称", required: true },
+        { key: "manufacturer", label: "厂家简称" },
+        { key: "brand", label: "品牌名称" },
+        { key: "price_class", label: "卷烟价类" },
+        { key: "pack_barcode", label: "包条形码" },
+        { key: "carton_barcode", label: "条条形码" },
+        { key: "transfer_price", label: "工商调拨价", type: "number" },
+        { key: "wholesale_price", label: "统一批发价", type: "number" },
+        { key: "retail_price", label: "建议零售价", type: "number" },
+      ],
+    },
+    archive: {
+      title: "新增客户档案",
+      subtitle: "填写客户档案详细信息，保存后新增到当前客户档案版本。",
+      endpoint: (versionId) =>
+        `/api/archive/versions/${versionId}/records/add`,
+      fields: [
+        { key: "license_no", label: "许可证号" },
+        { key: "customer_name", label: "客户名称", required: true },
+        { key: "customer_code", label: "客户编码" },
+        { key: "tier_text", label: "客户分档" },
+        { key: "tier_value", label: "分档数值", type: "number" },
+        { key: "order_cycle", label: "订货周期" },
+        { key: "order_week", label: "订货周次" },
+        { key: "terminal_level", label: "终端层级大类" },
+        { key: "terminal_category", label: "终端类别" },
+        { key: "business_type", label: "经营业态" },
+        { key: "market_type", label: "市场类型" },
+        { key: "market_subtype", label: "市场类型细分" },
+        { key: "market_dept", label: "市场部" },
+        { key: "business_status", label: "经营状态" },
+        { key: "is_cloud_pos", label: "是否云POS户" },
+        { key: "business_district", label: "商圈类型" },
+        { key: "national_market_type", label: "(国)市场类型" },
+        { key: "national_urban_rural_code", label: "(国)城乡分类代码" },
+        { key: "national_business_type", label: "(国)业态类型" },
+        { key: "national_business_subtype", label: "(国标)业态细分" },
+        { key: "national_business_district", label: "(国)商圈类型" },
+        { key: "is_national_collection_point", label: "是否国家局信息采集点" },
+        { key: "gis_lng", label: "GIS经度" },
+        { key: "gis_lat", label: "GIS纬度" },
+      ],
+    },
+    price: {
+      title: "新增采集价格",
+      subtitle: "填写商品价格信息，保存后新增到当前采集价格版本。",
+      endpoint: (versionId) =>
+        `/api/price/versions/${versionId}/records/add`,
+      fields: [
+        { key: "manufacturer", label: "工业企业", required: true },
+        { key: "name", label: "卷烟名称", required: true },
+        { key: "barcode", label: "卷烟条码", required: true },
+        { key: "price_class", label: "价类细分" },
+        { key: "is_high_end", label: "高端烟" },
+        { key: "is_high_price", label: "高价位烟" },
+        { key: "wholesale_price", label: "批发价", type: "number" },
+        { key: "suggested_retail_price", label: "建议零售价", type: "number" },
+        { key: "market_retail_price", label: "当月零售价", type: "number" },
+        { key: "market_circulation_price", label: "当月流通价", type: "number" },
+      ],
+    },
+    customer: {
+      title: "新增客户积分",
+      subtitle: "填写客户积分信息，保存后新增到当前客户积分版本。",
+      endpoint: (versionId) =>
+        `/api/customer/versions/${versionId}/records/add`,
+      fields: [
+        { key: "customer_code", label: "客户编码", required: true },
+        { key: "customer_name", label: "客户名称", required: true },
+        { key: "district", label: "所属区县" },
+        { key: "market_dept", label: "市场部" },
+        { key: "manager_name", label: "客户经理" },
+        { key: "tier_text", label: "档位" },
+        { key: "tier_value", label: "档位数值", type: "number" },
+        { key: "business_type", label: "经营业态" },
+        { key: "earned_points", label: "累计获得积分", type: "number" },
+        { key: "used_points", label: "累计使用积分", type: "number" },
+        { key: "expired_points", label: "累计过期积分", type: "number" },
+        { key: "available_points", label: "当前可用积分", type: "number" },
+        { key: "expiring_points", label: "即将过期积分", type: "number" },
+      ],
+    },
+    inventory: {
+      title: "新增库存数据",
+      subtitle: "填写商品库存信息，保存后新增到当前库存版本。",
+      endpoint: (versionId) =>
+        `/api/inventory/versions/${versionId}/records/add`,
+      fields: [
+        { key: "code", label: "卷烟编码", required: true },
+        { key: "name", label: "卷烟名称", required: true },
+        { key: "qty", label: "总可用数（箱）", type: "number" },
+      ],
+    },
+  };
+
   const state = {
     module: "product",
     initialized: false,
@@ -1519,6 +1625,8 @@
     cycleId: null,
     weekCycles: [],
     showAll: false,
+    autoTop: true,
+    incentiveEnabledBarcodes: new Set(),
   };
 
   const incentiveState = {
@@ -1536,6 +1644,9 @@
     dirty: false,
     saving: false,
     showAll: false,
+    autoTop: true,
+    cycleId: null,
+    nurtureEnabledBarcodes: new Set(),
   };
 
   const estimateState = {
@@ -1886,6 +1997,19 @@
     wizardCancel: $("wizardCancel"),
     wizardConfirm: $("wizardConfirm"),
     pointsCycleSelect: $("pointsCycleSelect"),
+    pointsAutoTop: $("pointsAutoTop"),
+    pointsPrevPlan: $("pointsPrevPlan"),
+    incentiveAutoTop: $("incentiveAutoTop"),
+    incentivePrevPlan: $("incentivePrevPlan"),
+    incentiveCycleSelect: $("incentiveCycleSelect"),
+    addRecordBtn: $("addRecordBtn"),
+    recordOverlay: $("recordOverlay"),
+    recordTitle: $("recordTitle"),
+    recordSubtitle: $("recordSubtitle"),
+    recordFields: $("recordFields"),
+    recordError: $("recordError"),
+    recordCancel: $("recordCancel"),
+    recordConfirm: $("recordConfirm"),
     estimateView: $("estimateView"),
     estimateCycleSelect: $("estimateCycleSelect"),
     estimateNameInput: $("estimateNameInput"),
@@ -2306,6 +2430,9 @@
   }
 
   function statusInfo(item) {
+    if (item.review_status === "缺失") {
+      return { label: "缺失", className: "badge-warning" };
+    }
     if (item.review_status === "待审核") {
       return { label: "待审核", className: "badge-danger" };
     }
@@ -4123,6 +4250,7 @@
     els.pageInfo.textContent = "—";
     els.prevPage.disabled = true;
     els.nextPage.disabled = true;
+    els.addRecordBtn.disabled = true;
     setControlsEnabled(false);
     setTableEmpty(true, "还没有数据版本", config().emptyText);
   }
@@ -4177,6 +4305,7 @@
 
     renderVersions();
     setControlsEnabled(true);
+    els.addRecordBtn.disabled = !ADD_RECORD_CONFIGS[state.module];
     await reloadCurrent();
   }
 
@@ -4372,6 +4501,9 @@
     if (item.review_status === "待审核" || item.tag === "异常") {
       tr.classList.add("row-anomaly");
     }
+    if (item.review_status === "缺失") {
+      tr.classList.add("row-missing");
+    }
     tr.tabIndex = 0;
     tr.setAttribute("aria-label", "查看记录详情");
 
@@ -4380,6 +4512,7 @@
     const checkbox = document.createElement("input");
     checkbox.type = "checkbox";
     checkbox.checked = state.selection.has(item.id);
+    checkbox.disabled = Number(item.id) < 0;
     checkbox.setAttribute("aria-label", `选择第 ${item.row_no} 行`);
     checkbox.addEventListener("click", (event) => event.stopPropagation());
     checkbox.addEventListener("change", () => {
@@ -4467,7 +4600,9 @@
             ? "is-inversion"
             : value === "溢价"
               ? "is-premium"
-              : "is-flat";
+              : value === "未知"
+                ? "is-unknown"
+                : "is-flat";
         chip.className = `relation-chip ${className}`;
         chip.textContent = formatText(value);
         td.append(chip);
@@ -4533,6 +4668,9 @@
     checkbox.className = "page-select-all";
     checkbox.addEventListener("change", () => {
       for (const item of state.pageItems || []) {
+        if (Number(item.id) < 0) {
+          continue;
+        }
         if (checkbox.checked) {
           state.selection.add(item.id);
         } else {
@@ -5071,7 +5209,9 @@
     })
       .then(async (first) => {
         for (const item of first.items || []) {
-          state.selection.add(item.id);
+          if (Number(item.id) >= 0) {
+            state.selection.add(item.id);
+          }
         }
         const pages = Math.ceil((first.total || 0) / 500);
         for (let page = 2; page <= pages; page += 1) {
@@ -5085,7 +5225,9 @@
             }),
           });
           for (const item of data.items || []) {
-            state.selection.add(item.id);
+            if (Number(item.id) >= 0) {
+              state.selection.add(item.id);
+            }
           }
         }
         renderBatchBar();
@@ -5502,6 +5644,84 @@
       `${formatPrice(last.market_circulation_price)}`;
   }
 
+  function buildPriceEditor(item) {
+    const box = document.createElement("div");
+    box.className = "price-editor";
+    const title = document.createElement("div");
+    title.className = "price-editor-title";
+    title.textContent =
+      item.review_status === "缺失" ? "补充缺失价格" : "编辑价格信息";
+    const grid = document.createElement("div");
+    grid.className = "price-editor-grid";
+    const fields = [
+      { key: "manufacturer", label: "工业企业", type: "text" },
+      { key: "name", label: "卷烟名称", type: "text" },
+      { key: "barcode", label: "卷烟条码", type: "text" },
+      { key: "price_class", label: "价类细分", type: "text" },
+      { key: "is_high_end", label: "高端烟", type: "text" },
+      { key: "is_high_price", label: "高价位烟", type: "text" },
+      { key: "wholesale_price", label: "批发价", type: "number" },
+      { key: "suggested_retail_price", label: "建议零售价", type: "number" },
+      { key: "market_retail_price", label: "当月零售价", type: "number" },
+      { key: "market_circulation_price", label: "当月流通价", type: "number" },
+    ];
+    const inputs = {};
+    for (const field of fields) {
+      const label = document.createElement("label");
+      label.className = "price-editor-field";
+      const span = document.createElement("span");
+      span.textContent = field.label;
+      const input = document.createElement("input");
+      input.type = field.type;
+      if (field.type === "number") {
+        input.step = "0.01";
+        input.min = "0";
+      }
+      const value = item[field.key];
+      input.value =
+        value === null || value === undefined ? "" : String(value);
+      inputs[field.key] = input;
+      label.append(span, input);
+      grid.append(label);
+    }
+    const error = document.createElement("div");
+    error.className = "settings-error hidden";
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn btn-primary";
+    save.textContent = "保存价格";
+    save.addEventListener("click", async () => {
+      const payload = {};
+      for (const field of fields) {
+        const raw = inputs[field.key].value.trim();
+        if (field.type === "number") {
+          payload[field.key] = raw === "" ? null : Number(raw);
+        } else {
+          payload[field.key] = raw;
+        }
+      }
+      error.classList.add("hidden");
+      setLoading(true);
+      try {
+        await api(`/api/price/records/${item.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        toast("价格信息已保存并同步到商品积分", "success");
+        closeDrawer();
+        await refreshAfterReview();
+      } catch (err) {
+        error.textContent = err.message;
+        error.classList.remove("hidden");
+      } finally {
+        setLoading(false);
+      }
+    });
+    box.append(title, grid, error, save);
+    return box;
+  }
+
   function openDrawer(item) {
     els.drawerTitle.textContent = config().titleOf(item);
     els.drawerSubtitle.textContent = config().subtitleOf(item);
@@ -5531,7 +5751,16 @@
     const actions = document.createElement("div");
     actions.className = "drawer-actions";
 
-    if (item.review_status === "待审核") {
+    if (item.review_status === "缺失") {
+      title.textContent =
+        state.module === "inventory" ? "库存信息缺失" : "价格数据缺失";
+      note.textContent =
+        state.module === "inventory"
+          ? "商品信息中存在该商品，但当前库存版本没有对应的库存记录，总可用数按 0 展示。"
+          : "商品信息中存在该商品，但当前采集价格版本没有对应记录，可在上方手动补充价格；保存后将自动同步到商品积分。";
+      anomalyBox.classList.add("is-missing");
+      anomalyBox.append(title, note);
+    } else if (item.review_status === "待审核") {
       title.textContent = "待审核异常";
       const list = document.createElement("ul");
       list.className = "anomaly-list";
@@ -5598,6 +5827,9 @@
     }
 
     els.drawerBody.append(grid);
+    if (state.module === "price" && Number(item.id) > 0) {
+      els.drawerBody.append(buildPriceEditor(item));
+    }
     if (config().history && (item.code || item.barcode)) {
       els.drawerBody.append(buildHistoryBox(item));
     }
@@ -5665,6 +5897,93 @@
       if (seq === viewSeq) {
         toast(error.message, "error", 6000);
       }
+    }
+  }
+
+  // ---------- add record modal ----------
+
+  let addRecordFieldInputs = [];
+
+  function openAddRecordModal() {
+    if (!state.activeVersionId) {
+      toast("请先选择一个数据版本", "error", 3600);
+      return;
+    }
+    const cfg = ADD_RECORD_CONFIGS[state.module];
+    if (!cfg) {
+      toast("当前模块不支持新增数据", "error", 3600);
+      return;
+    }
+    els.recordTitle.textContent = cfg.title;
+    els.recordSubtitle.textContent = cfg.subtitle;
+    els.recordError.classList.add("hidden");
+    els.recordError.textContent = "";
+    els.recordFields.replaceChildren();
+    addRecordFieldInputs = [];
+    for (const field of cfg.fields) {
+      const label = document.createElement("label");
+      label.className = "record-field";
+      const span = document.createElement("span");
+      span.textContent = field.label + (field.required ? " *" : "");
+      const input = document.createElement("input");
+      input.type = field.type === "number" ? "number" : "text";
+      if (field.type === "number") {
+        input.step = "any";
+      }
+      if (field.required) {
+        input.required = true;
+      }
+      input.dataset.fieldKey = field.key;
+      addRecordFieldInputs.push({ ...field, input });
+      label.append(span, input);
+      els.recordFields.append(label);
+    }
+    els.recordOverlay.classList.remove("hidden");
+    addRecordFieldInputs[0]?.input.focus();
+  }
+
+  function closeRecordModal() {
+    els.recordOverlay.classList.add("hidden");
+    els.recordFields.replaceChildren();
+    addRecordFieldInputs = [];
+  }
+
+  async function confirmAddRecord() {
+    const cfg = ADD_RECORD_CONFIGS[state.module];
+    if (!cfg || !state.activeVersionId) {
+      return;
+    }
+    const payload = {};
+    for (const field of addRecordFieldInputs) {
+      const raw = field.input.value.trim();
+      if (field.required && !raw) {
+        els.recordError.textContent = `请填写${field.label}`;
+        els.recordError.classList.remove("hidden");
+        field.input.focus();
+        return;
+      }
+      if (field.type === "number") {
+        payload[field.key] = raw === "" ? null : Number(raw);
+      } else {
+        payload[field.key] = raw;
+      }
+    }
+    els.recordError.classList.add("hidden");
+    setLoading(true);
+    try {
+      await api(cfg.endpoint(state.activeVersionId), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      closeRecordModal();
+      toast("数据已新增到当前版本", "success");
+      await refreshAfterReview();
+    } catch (error) {
+      els.recordError.textContent = error.message;
+      els.recordError.classList.remove("hidden");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -7806,6 +8125,60 @@
     pointsState.cycleId = preferred;
   }
 
+  function renderIncentiveCycleOptions(
+    monthCycleId = null,
+    preferredDate = null
+  ) {
+    const select = els.incentiveCycleSelect;
+    if (!select) {
+      return;
+    }
+    const weeks = (pointsState.weekCycles || []).filter(
+      (week) => !monthCycleId || week.parent_id === monthCycleId
+    );
+    select.replaceChildren();
+    if (!weeks.length) {
+      select.append(
+        new Option(
+          monthCycleId
+            ? "本月暂无小版本，请到版本中心新建"
+            : "请先在版本中心新建小版本",
+          ""
+        )
+      );
+      select.disabled = true;
+      incentiveState.cycleId = null;
+      return;
+    }
+    select.disabled = false;
+    for (const week of weeks) {
+      select.append(
+        new Option(
+          `${week.label}（${week.period_start} ~ ${week.period_end}）`,
+          String(week.id)
+        )
+      );
+    }
+    let preferred = null;
+    if (preferredDate) {
+      const matched = weeks.find((week) => week.period_end === preferredDate);
+      if (matched) {
+        preferred = matched;
+      }
+    }
+    if (!preferred && incentiveState.cycleId) {
+      preferred = weeks.find((week) => week.id === incentiveState.cycleId);
+    }
+    if (!preferred && centerState.weekId) {
+      preferred = weeks.find((week) => week.id === centerState.weekId);
+    }
+    if (!preferred) {
+      preferred = weeks[0];
+    }
+    select.value = String(preferred.id);
+    incentiveState.cycleId = preferred.id;
+  }
+
   async function switchPointsCycle(week) {
     if (!week) {
       return;
@@ -7863,6 +8236,8 @@
     pointsState.filters = defaultColumnFilters(pointsFilterDefs());
     pointsState.sort = { field: "manual", order: "asc" };
     pointsState.showAll = false;
+    pointsState.autoTop = true;
+    pointsState.incentiveEnabledBarcodes = new Set();
     incentiveState.detail = null;
     incentiveState.periods = [];
     incentiveState.period = null;
@@ -7875,6 +8250,9 @@
     incentiveState.filters = defaultColumnFilters(incentiveFilterDefs());
     incentiveState.sort = { field: "manual", order: "asc" };
     incentiveState.showAll = false;
+    incentiveState.autoTop = true;
+    incentiveState.cycleId = null;
+    incentiveState.nurtureEnabledBarcodes = new Set();
 
     await loadPointsCycleOptions();
     updateModuleUI();
@@ -8135,7 +8513,13 @@
     pointsState.dirty = false;
     pointsState.selection.clear();
     pointsState.page = 1;
+    pointsState.incentiveEnabledBarcodes = new Set(
+      (detail.incentive_enabled_barcodes || []).map((value) =>
+        String(value || "").trim()
+      )
+    );
     els.pointsShowAll.checked = pointsState.showAll;
+    els.pointsAutoTop.checked = pointsState.autoTop;
 
     const versionIndex = pointsState.versions.findIndex(
       (version) => version.id === detail.version.id
@@ -8229,6 +8613,14 @@
     const defs = pointsFilterDefs();
     const entries = (pointsState.entries || []).filter((entry) => {
       if (
+        entry.barcode &&
+        pointsState.incentiveEnabledBarcodes.has(
+          String(entry.barcode).trim()
+        )
+      ) {
+        return false;
+      }
+      if (
         !pointsState.showAll &&
         entry.spread !== null &&
         entry.spread !== undefined &&
@@ -8246,36 +8638,60 @@
       }
       return entryMatchesFilters(entry, filters, defs, "points");
     });
-    pointsState.filtered = sortPointEntries(entries, pointsState.sort);
+    pointsState.filtered = sortPointEntries(
+      entries,
+      pointsState.sort,
+      pointsState.autoTop
+    );
   }
 
-  function sortPointEntries(entries, sort) {
+  function sortPointEntries(entries, sort, autoTop = true) {
     const field = sort?.field || "manual";
     const descending = sort?.order === "desc";
     const list = [...entries];
     if (field === "manual") {
+      const priorityOf = (entry) =>
+        entry.priority === null || entry.priority === undefined
+          ? Number.POSITIVE_INFINITY
+          : Number(entry.priority);
+      const orderOf = (entry) =>
+        entry.sort_order === null || entry.sort_order === undefined
+          ? null
+          : Number(entry.sort_order);
+      const groupOf = (entry) => {
+        if (entry.is_manual) {
+          return 0;
+        }
+        if (entry.is_enabled) {
+          return 1;
+        }
+        return 2;
+      };
       list.sort((left, right) => {
-        const leftPriority =
-          left.priority === null || left.priority === undefined
-            ? Number.POSITIVE_INFINITY
-            : Number(left.priority);
-        const rightPriority =
-          right.priority === null || right.priority === undefined
-            ? Number.POSITIVE_INFINITY
-            : Number(right.priority);
+        const leftPriority = priorityOf(left);
+        const rightPriority = priorityOf(right);
         if (leftPriority !== rightPriority) {
           return leftPriority - rightPriority;
         }
-        const leftOrder =
-          left.sort_order === null || left.sort_order === undefined
-            ? Number.POSITIVE_INFINITY
-            : Number(left.sort_order);
-        const rightOrder =
-          right.sort_order === null || right.sort_order === undefined
-            ? Number.POSITIVE_INFINITY
-            : Number(right.sort_order);
+        const leftOrder = orderOf(left);
+        const rightOrder = orderOf(right);
+        if (leftOrder !== null && rightOrder !== null) {
+          if (leftOrder !== rightOrder) {
+            return leftOrder - rightOrder;
+          }
+        }
+        if (autoTop) {
+          const leftGroup = groupOf(left);
+          const rightGroup = groupOf(right);
+          if (leftGroup !== rightGroup) {
+            return leftGroup - rightGroup;
+          }
+        }
         if (leftOrder !== rightOrder) {
-          return leftOrder - rightOrder;
+          return (
+            (leftOrder === null ? Number.POSITIVE_INFINITY : leftOrder) -
+            (rightOrder === null ? Number.POSITIVE_INFINITY : rightOrder)
+          );
         }
         return Number(left.seq || 0) - Number(right.seq || 0);
       });
@@ -8617,8 +9033,10 @@
     );
     enabled.addEventListener("change", () => {
       entry.is_enabled = enabled.checked;
-      tr.classList.toggle("is-disabled", !entry.is_enabled);
       pointsState.dirty = true;
+      pointsState.page = 1;
+      computePointsFiltered();
+      renderPointsTable();
       updatePointsSummary();
       updatePointsControls();
     });
@@ -8642,6 +9060,8 @@
         : entry.class_points;
       entry.current_points = entry.estimated_points;
       pointsState.dirty = true;
+      pointsState.page = 1;
+      computePointsFiltered();
       renderPointsTable();
       updatePointsSummary();
       updatePointsControls();
@@ -8964,7 +9384,9 @@
 
   function updatePointsSummary() {
     const entries = pointsState.entries || [];
-    const total = entries.length;
+    const total = Number(
+      pointsState.detail?.summary?.product_total || entries.length
+    );
     const inversion = entries.filter(
       (entry) =>
         entry.spread !== null &&
@@ -8978,7 +9400,7 @@
         label: "总商品数",
         value: total,
         tone: "",
-        hint: "当前大版本全部商品",
+        hint: "当前商品信息版本全部商品",
       },
       {
         label: "倒挂商品数",
@@ -9049,6 +9471,7 @@
     els.pointsBatchDisable.disabled = readOnly;
     els.pointsBatchManual.disabled = readOnly;
     els.pointsBatchClass.disabled = readOnly;
+    els.pointsPrevPlan.disabled = readOnly;
     els.pointsBackToDraft.classList.toggle(
       "hidden",
       !(pointsState.detail?.is_latest && pointsState.viewingSmallVersion)
@@ -9145,8 +9568,18 @@
       pointsState.entries = data.entries || [];
       pointsState.filtered = [];
       pointsState.selection.clear();
+      pointsState.incentiveEnabledBarcodes = new Set(
+        (data.incentive_enabled_barcodes || []).map((value) =>
+          String(value || "").trim()
+        )
+      );
+      pointsState.detail = {
+        ...(pointsState.detail || {}),
+        summary: data.summary || pointsState.detail?.summary,
+      };
       pointsState.dirty = false;
       pointsState.readOnly = !editable;
+      els.pointsAutoTop.checked = pointsState.autoTop;
       pointsState.mode = editable
         ? smallDate === todayValue()
           ? "today"
@@ -9196,6 +9629,8 @@
       }
     }
     pointsState.dirty = true;
+    pointsState.page = 1;
+    computePointsFiltered();
     renderPointsTable();
     updatePointsSummary();
     updatePointsControls();
@@ -9399,6 +9834,145 @@
     return url;
   }
 
+  function previousEntryMatcher(previousEntries) {
+    const byName = new Map();
+    const byBarcode = new Map();
+    const barcodeCounts = {};
+    for (const entry of previousEntries || []) {
+      const barcode = String(entry.barcode || "").trim();
+      byName.set(`${barcode}|${entry.name || ""}`, entry);
+      if (barcode) {
+        barcodeCounts[barcode] = (barcodeCounts[barcode] || 0) + 1;
+        byBarcode.set(barcode, entry);
+      }
+    }
+    return (entry) => {
+      const barcode = String(entry.barcode || "").trim();
+      const matched = byName.get(`${barcode}|${entry.name || ""}`);
+      if (matched) {
+        return matched;
+      }
+      if (barcode && barcodeCounts[barcode] === 1) {
+        return byBarcode.get(barcode) || null;
+      }
+      return null;
+    };
+  }
+
+  function applyPreviousPlanEntries(context, previousEntries) {
+    const st = context === "points" ? pointsState : incentiveState;
+    const findPrevious = previousEntryMatcher(previousEntries);
+    let copied = 0;
+    for (const entry of st.entries) {
+      const previous = findPrevious(entry);
+      if (!previous) {
+        continue;
+      }
+      copied += 1;
+      entry.is_enabled = Boolean(previous.is_enabled);
+      entry.is_manual = Boolean(previous.is_manual);
+      entry.priority =
+        previous.priority === undefined ? null : previous.priority;
+      entry.sort_order =
+        previous.sort_order === undefined ? null : previous.sort_order;
+      entry.previous_points = Number(previous.current_points || 0);
+      if (context === "points") {
+        entry.estimated_points = entry.is_manual
+          ? Number(entry.loss_based_points || 0)
+          : Number(entry.class_points || 0);
+      }
+      entry.current_points = entry.is_manual
+        ? Number(previous.current_points || 0)
+        : Number(entry.estimated_points || 0);
+    }
+    st.dirty = true;
+    st.sort = { field: "manual", order: "asc" };
+    st.page = 1;
+    if (context === "points") {
+      computePointsFiltered();
+      renderPointsTable();
+      updatePointsSummary();
+      updatePointsControls();
+    } else {
+      computeIncentiveFiltered();
+      renderIncentiveTable();
+      updateIncentiveSummary();
+      updateIncentiveControls();
+    }
+    toast(
+      copied
+        ? `已沿用上期方案（${copied} 个商品），可微调后保存`
+        : "上期没有可沿用的商品设置",
+      copied ? "success" : "error",
+      3600
+    );
+  }
+
+  async function loadPreviousPlan(context) {
+    const versionId = pointsState.activeVersionId;
+    if (!versionId) {
+      return;
+    }
+    const st = context === "points" ? pointsState : incentiveState;
+    if (st.readOnly) {
+      toast("当前版本只读，不能沿用上期方案", "error", 3600);
+      return;
+    }
+    let beforeDate = "";
+    if (context === "points") {
+      const week = pointsState.weekCycles.find(
+        (item) => item.id === pointsState.cycleId
+      );
+      beforeDate =
+        pointsState.currentSmallVersion?.version_date ||
+        week?.period_end ||
+        todayValue();
+    } else {
+      const week = pointsState.weekCycles.find(
+        (item) => item.id === incentiveState.cycleId
+      );
+      beforeDate =
+        incentiveState.period?.version_date ||
+        week?.period_end ||
+        todayValue();
+    }
+    setLoading(true);
+    try {
+      const url =
+        context === "points"
+          ? `/api/product-points/versions/${versionId}/previous-plan?before_date=${encodeURIComponent(beforeDate)}`
+          : `/api/product-points/versions/${versionId}/incentive/previous-plan?before_date=${encodeURIComponent(beforeDate)}`;
+      const data = await api(url);
+      applyPreviousPlanEntries(context, data.entries || []);
+    } catch (error) {
+      toast(error.message, "error", 5000);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function askApplyPreviousPlan(context) {
+    const st = context === "points" ? pointsState : incentiveState;
+    if (!pointsState.activeVersionId) {
+      return;
+    }
+    if (st.readOnly) {
+      toast("当前版本只读，不能沿用上期方案", "error", 3600);
+      return;
+    }
+    if (st.dirty) {
+      openConfirm({
+        title: "沿用上期方案？",
+        text: "当前有未保存的修改，沿用上期方案将覆盖本期的设置。",
+        confirmLabel: "继续沿用",
+        danger: true,
+        action: () => loadPreviousPlan(context),
+      });
+      return;
+    }
+    loadPreviousPlan(context);
+  }
+
   // ---------- incentive points ----------
 
   let incentiveSearchTimer = null;
@@ -9436,7 +10010,17 @@
     incentiveState.dirty = false;
     incentiveState.selection.clear();
     incentiveState.page = 1;
+    incentiveState.nurtureEnabledBarcodes = new Set(
+      (data.nurture_enabled_barcodes || []).map((value) =>
+        String(value || "").trim()
+      )
+    );
     els.incentiveShowAll.checked = incentiveState.showAll;
+    els.incentiveAutoTop.checked = incentiveState.autoTop;
+    renderIncentiveCycleOptions(
+      data.nurture_version?.cycle_id || null,
+      incentiveState.period?.version_date || null
+    );
 
     updateIncentiveHeader();
 
@@ -9532,6 +10116,14 @@
     const defs = incentiveFilterDefs();
     const entries = (incentiveState.entries || []).filter((entry) => {
       if (
+        entry.barcode &&
+        incentiveState.nurtureEnabledBarcodes.has(
+          String(entry.barcode).trim()
+        )
+      ) {
+        return false;
+      }
+      if (
         !incentiveState.showAll &&
         entry.spread !== null &&
         entry.spread !== undefined &&
@@ -9549,7 +10141,11 @@
       }
       return entryMatchesFilters(entry, filters, defs, "incentive");
     });
-    incentiveState.filtered = sortPointEntries(entries, incentiveState.sort);
+    incentiveState.filtered = sortPointEntries(
+      entries,
+      incentiveState.sort,
+      incentiveState.autoTop
+    );
   }
 
   function renderIncentiveTable() {
@@ -9676,7 +10272,10 @@
     priceCell.className = "points-num";
     const priceText = document.createElement("span");
     priceText.textContent = formatPrice(entry.wholesale_price);
-    if (entry.price_review_status === "待审核") {
+    if (entry.price_review_status === "缺失") {
+      priceText.className = "points-price-missing";
+      priceText.title = "该商品在采集价格中缺失，可手动启用或人工赋分";
+    } else if (entry.price_review_status === "待审核") {
       priceText.className = "points-price-missing";
       priceText.title = "该价格记录在价格模块中为待审核";
     }
@@ -9814,8 +10413,10 @@
     );
     enabled.addEventListener("change", () => {
       entry.is_enabled = enabled.checked;
-      tr.classList.toggle("is-disabled", !entry.is_enabled);
       incentiveState.dirty = true;
+      incentiveState.page = 1;
+      computeIncentiveFiltered();
+      renderIncentiveTable();
       updateIncentiveSummary();
       updateIncentiveControls();
     });
@@ -9836,6 +10437,8 @@
       entry.is_manual = manual.checked;
       entry.current_points = entry.estimated_points;
       incentiveState.dirty = true;
+      incentiveState.page = 1;
+      computeIncentiveFiltered();
       renderIncentiveTable();
       updateIncentiveSummary();
       updateIncentiveControls();
@@ -9903,7 +10506,10 @@
     const nurtureItemCount = Number(
       incentiveState.detail?.nurture_version?.item_count || 0
     );
-    const total = nurtureItemCount > 0 ? nurtureItemCount : entries.length;
+    const total = Number(
+      incentiveState.detail?.summary?.product_total ||
+        (nurtureItemCount > 0 ? nurtureItemCount : entries.length)
+    );
     const premium = entries.filter(
       (entry) =>
         entry.spread !== null &&
@@ -9988,6 +10594,8 @@
     els.incentiveBatchDisable.disabled = readOnly;
     els.incentiveBatchManual.disabled = readOnly;
     els.incentiveBatchLock.disabled = readOnly;
+    els.incentivePrevPlan.disabled = readOnly;
+    els.incentiveCycleSelect.disabled = readOnly || !incentiveState.period;
     els.incentiveRetry.classList.toggle(
       "hidden",
       !incentiveState.detail?.can_retry || incentiveState.saving
@@ -10072,6 +10680,16 @@
       incentiveState.dirty = false;
       incentiveState.selection.clear();
       incentiveState.page = 1;
+      incentiveState.nurtureEnabledBarcodes = new Set(
+        (data.nurture_enabled_barcodes || []).map((value) =>
+          String(value || "").trim()
+        )
+      );
+      renderIncentiveCycleOptions(
+        data.nurture_version?.cycle_id || null,
+        data.period?.version_date || null
+      );
+      els.incentiveAutoTop.checked = incentiveState.autoTop;
       els.versionTitle.textContent =
         `激励商品积分 ${data.incentive_version.version_key}`;
       els.versionMeta.textContent =
@@ -10102,6 +10720,8 @@
       }
     }
     incentiveState.dirty = true;
+    incentiveState.page = 1;
+    computeIncentiveFiltered();
     renderIncentiveTable();
     updateIncentiveSummary();
     updateIncentiveControls();
@@ -10133,10 +10753,13 @@
       (entry) => entry.is_enabled
     );
     const period = incentiveState.period;
+    const targetWeek = pointsState.weekCycles.find(
+      (week) => week.id === incentiveState.cycleId
+    );
+    const targetDate = targetWeek?.period_end || period.version_date;
     const text =
       `大版本：${incentiveState.detail.nurture_version.version_key}；` +
-      `对应培育期：${period.version_date}；` +
-      `激励期：第 ${period.revision} 次保存；` +
+      `保存到：${targetWeek ? `${targetWeek.label}（${targetDate}）` : targetDate}；` +
       `启用：${enabled.length} 个；` +
       `启用本期积分合计：${formatPoints(
         enabled.reduce(
@@ -10183,6 +10806,7 @@
                   : Number(entry.sort_order),
             })),
             base_revision: period.revision,
+            cycle_id: incentiveState.cycleId || null,
           }),
         }
       );
@@ -10524,24 +11148,109 @@
     els.estimateEmpty.classList.toggle("hidden", Boolean(detail));
     els.estimateBody.classList.toggle("hidden", !detail);
     els.estimateSummary.classList.toggle("hidden", !detail || !estimateState.result);
-    if (detail) { els.estimateEmpty.replaceChildren(); return; }
+    if (detail) {
+      els.estimateEmpty.replaceChildren();
+      return;
+    }
     els.estimateEmpty.replaceChildren();
     let title = "请创建积分测算方案";
     let text = "方案会固化当前客户积分、库存、激励期、积分区间与上限矩阵，便于对比与复核。";
-    if (!context?.cycle) { title = "尚未创建周度小版本"; text = "请先在版本中心创建周度小版本，并准备客户积分、库存与激励商品积分数据。"; }
-    else if (!context.can_create) { title = "当前周期数据源尚未就绪"; text = "请先补齐下列数据，再新建积分测算方案："; }
-    els.estimateEmpty.append(estimateEl("h3", "", title));
-    els.estimateEmpty.append(estimateEl("p", "", text));
-    if (context && !context.can_create && (context.messages || []).length) {
-      const list = document.createElement("ul");
-      for (const msg of context.messages) list.append(estimateEl("li", "", msg));
-      els.estimateEmpty.append(list);
+    if (!context?.cycle) {
+      title = "尚未创建周度小版本";
+      text = "请先在版本中心创建周度小版本，并准备客户积分、库存与激励商品积分数据。";
+    } else if (!context.can_create) {
+      title = "当前周期数据源尚未就绪";
+      text = "系统已锁定当前周度周期，请先完成下列数据准备后再新建测算方案。";
     }
+
+    const card = estimateEl("div", "estimate-empty-card");
+    const head = estimateEl("div", "estimate-empty-head");
+    const badge = estimateEl("span", "estimate-empty-badge", "积分测算");
+    const icon = estimateEl("div", "estimate-empty-icon", "测");
+    head.append(icon, badge);
+    card.append(head);
+    card.append(estimateEl("h3", "estimate-empty-title", title));
+    card.append(estimateEl("p", "estimate-empty-text", text));
+
+    if (context?.cycle) {
+      const cycleBox = estimateEl("div", "estimate-empty-cycle");
+      cycleBox.append(estimateEl("span", "estimate-empty-cycle-label", "当前周期"));
+      cycleBox.append(
+        estimateEl(
+          "strong",
+          "",
+          `${context.cycle.label}（${context.cycle.period_start} ~ ${context.cycle.period_end}）`
+        )
+      );
+      card.append(cycleBox);
+    }
+
+    if (context && !context.can_create && context.readiness) {
+      const readinessLabels = {
+        customer: "客户积分",
+        inventory: "商品库存",
+        incentive: "激励商品",
+        point_range: "积分区间",
+      };
+      const list = estimateEl("div", "estimate-check-list");
+      for (const key of ["customer", "inventory", "incentive", "point_range"]) {
+        const item = context.readiness[key];
+        if (!item) {
+          continue;
+        }
+        const row = estimateEl(
+          "div",
+          `estimate-check-item ${item.ready ? "is-ready" : "is-missing"}`
+        );
+        const dot = estimateEl(
+          "span",
+          "estimate-check-mark",
+          item.ready ? "✓" : "!"
+        );
+        const body = estimateEl("div", "estimate-check-body");
+        body.append(
+          estimateEl(
+            "strong",
+            "estimate-check-title",
+            readinessLabels[key] || key
+          )
+        );
+        body.append(estimateEl("span", "estimate-check-desc", item.message || ""));
+        const stateTag = estimateEl(
+          "span",
+          `estimate-check-state ${item.ready ? "is-ready" : "is-missing"}`,
+          item.ready ? "已就绪" : "待完善"
+        );
+        row.append(dot, body, stateTag);
+        list.append(row);
+      }
+      if (list.childElementCount) {
+        card.append(list);
+      }
+    } else if (context && !context.can_create && (context.messages || []).length) {
+      const list = estimateEl("div", "estimate-check-list");
+      for (const msg of context.messages) {
+        const row = estimateEl("div", "estimate-check-item is-missing");
+        row.append(
+          estimateEl("span", "estimate-check-mark", "!"),
+          estimateEl("div", "estimate-check-body", msg)
+        );
+        list.append(row);
+      }
+      card.append(list);
+    }
+
+    const footer = estimateEl("div", "estimate-empty-footer");
     if (context?.cycle && context.can_create) {
       const btn = estimateEl("button", "btn btn-primary", "新建第一个测算方案");
       btn.type = "button";
       btn.addEventListener("click", createEstimateScenario);
-      els.estimateEmpty.append(btn);
+      const hint = estimateEl(
+        "span",
+        "estimate-empty-footer-hint",
+        "数据源已就绪，可直接创建方案"
+      );
+      footer.append(btn, hint);
     } else if (context) {
       const btn = estimateEl(
         "button",
@@ -10550,8 +11259,15 @@
       );
       btn.type = "button";
       btn.addEventListener("click", openVersionCenterForEstimate);
-      els.estimateEmpty.append(btn);
+      const hint = estimateEl(
+        "span",
+        "estimate-empty-footer-hint",
+        "版本中心可统一管理本周期各类数据版本"
+      );
+      footer.append(btn, hint);
     }
+    card.append(footer);
+    els.estimateEmpty.append(card);
   }
 
   function openVersionCenterForEstimate() {
@@ -11732,6 +12448,14 @@
     });
 
     els.resetFilters.addEventListener("click", () => resetFilters(true));
+    els.addRecordBtn.addEventListener("click", openAddRecordModal);
+    els.recordCancel.addEventListener("click", closeRecordModal);
+    els.recordConfirm.addEventListener("click", confirmAddRecord);
+    els.recordOverlay.addEventListener("click", (event) => {
+      if (event.target === els.recordOverlay) {
+        closeRecordModal();
+      }
+    });
     for (const button of els.inventoryUnitButtons) {
       button.addEventListener("click", () => {
         setInventoryUnit(button.dataset.inventoryUnit);
@@ -12010,6 +12734,33 @@
       renderIncentiveTable();
       updateIncentiveSummary();
       updateIncentiveControls();
+    });
+
+    els.pointsAutoTop.addEventListener("change", () => {
+      pointsState.autoTop = els.pointsAutoTop.checked;
+      pointsState.page = 1;
+      computePointsFiltered();
+      renderPointsTable();
+    });
+
+    els.incentiveAutoTop.addEventListener("change", () => {
+      incentiveState.autoTop = els.incentiveAutoTop.checked;
+      incentiveState.page = 1;
+      computeIncentiveFiltered();
+      renderIncentiveTable();
+    });
+
+    els.pointsPrevPlan.addEventListener("click", () => {
+      askApplyPreviousPlan("points");
+    });
+
+    els.incentivePrevPlan.addEventListener("click", () => {
+      askApplyPreviousPlan("incentive");
+    });
+
+    els.incentiveCycleSelect.addEventListener("change", () => {
+      incentiveState.cycleId =
+        Number(els.incentiveCycleSelect.value) || null;
     });
 
     els.pointsSearch.addEventListener("input", () => {
