@@ -7,15 +7,30 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .cleaner import VALUABLE_FIELDS
-
 HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
 HEADER_FONT = Font(color="FFFFFF", bold=True, size=11, name="Microsoft YaHei")
 BODY_FONT = Font(size=10, name="Microsoft YaHei")
 THIN = Side(style="thin", color="D9E2EC")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 
+RESULT_HEADERS = [
+    "行号",
+    "卷烟编码",
+    "卷烟名称",
+    "厂家简称",
+    "品牌名称",
+    "包条形码",
+    "条条形码",
+    "工商调拨价",
+    "统一批发价",
+    "建议零售价",
+    "卷烟价类",
+    "标签",
+    "状态",
+]
+
 COLUMN_WIDTHS = {
+    "行号": 9,
     "卷烟编码": 14,
     "卷烟名称": 34,
     "厂家简称": 14,
@@ -27,18 +42,17 @@ COLUMN_WIDTHS = {
     "建议零售价": 12,
     "卷烟价类": 11,
     "标签": 9,
+    "状态": 10,
     "原行号": 9,
     "异常原因": 42,
-    "审核状态": 22,
 }
 
 TEXT_COLUMNS = {"卷烟编码", "包条形码", "条条形码"}
 PRICE_COLUMNS = {"工商调拨价", "统一批发价", "建议零售价"}
 
-ANOMALY_STATUS_LABELS = {
-    "待审核": "待审核",
-    "正常": "已排除异常（已恢复正常）",
-}
+
+def _status(row: dict[str, Any]) -> str:
+    return "待审核" if row.get("review_status") == "待审核" else "正常"
 
 
 def build_export(
@@ -52,33 +66,24 @@ def build_export(
 
     _write_sheet(
         result_sheet,
-        [*VALUABLE_FIELDS, "标签"],
+        RESULT_HEADERS,
         [_export_values(row) for row in normal_rows],
     )
 
     anomaly_sheet = workbook.create_sheet("异常明细")
-    anomaly_headers = [
-        "原行号",
-        *VALUABLE_FIELDS,
-        "标签",
-        "异常原因",
-        "审核状态",
-    ]
-    anomaly_values = []
-    for row in anomaly_rows:
-        if row.get("review_status") == "待审核":
-            status = ANOMALY_STATUS_LABELS["待审核"]
-        else:
-            status = ANOMALY_STATUS_LABELS["正常"]
-        anomaly_values.append(
+    anomaly_headers = ["原行号", *RESULT_HEADERS[1:], "异常原因"]
+    _write_sheet(
+        anomaly_sheet,
+        anomaly_headers,
+        [
             [
                 row.get("row_no"),
-                *_export_values(row),
+                *_export_values(row)[1:],
                 row.get("anomaly_reasons", ""),
-                status,
             ]
-        )
-    _write_sheet(anomaly_sheet, anomaly_headers, anomaly_values)
+            for row in anomaly_rows
+        ],
+    )
 
     buffer = BytesIO()
     workbook.save(buffer)
@@ -87,6 +92,7 @@ def build_export(
 
 def _export_values(row: dict[str, Any]) -> list[Any]:
     return [
+        row.get("row_no"),
         row.get("code", ""),
         row.get("name", ""),
         row.get("manufacturer", ""),
@@ -97,7 +103,8 @@ def _export_values(row: dict[str, Any]) -> list[Any]:
         row.get("wholesale_price"),
         row.get("retail_price"),
         row.get("price_class", ""),
-        row.get("tag", "无"),
+        row.get("tag") or "无",
+        _status(row),
     ]
 
 

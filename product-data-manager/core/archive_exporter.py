@@ -7,15 +7,42 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .archive_cleaner import ARCHIVE_FIELDS
-
 HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
 HEADER_FONT = Font(color="FFFFFF", bold=True, size=11, name="Microsoft YaHei")
 BODY_FONT = Font(size=10, name="Microsoft YaHei")
 THIN = Side(style="thin", color="D9E2EC")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 
+RESULT_HEADERS = [
+    "行号",
+    "许可证号",
+    "客户名称",
+    "客户编码",
+    "客户分档",
+    "订货周期",
+    "订货周次",
+    "终端层级大类",
+    "终端类别",
+    "经营业态",
+    "市场类型",
+    "市场类型细分",
+    "市场部",
+    "经营状态",
+    "是否云POS户",
+    "商圈类型",
+    "(国)市场类型",
+    "(国)城乡分类代码",
+    "(国)业态类型",
+    "(国标)业态细分",
+    "(国)商圈类型",
+    "是否国家局信息采集点",
+    "GIS经度",
+    "GIS纬度",
+    "状态",
+]
+
 COLUMN_WIDTHS = {
+    "行号": 9,
     "许可证号": 15,
     "客户名称": 11,
     "客户编码": 16,
@@ -29,7 +56,7 @@ COLUMN_WIDTHS = {
     "市场类型细分": 13,
     "市场部": 16,
     "经营状态": 10,
-    "是否云pos户": 12,
+    "是否云POS户": 12,
     "商圈类型": 12,
     "(国)市场类型": 13,
     "(国)城乡分类代码": 16,
@@ -39,8 +66,9 @@ COLUMN_WIDTHS = {
     "是否国家局信息采集点": 18,
     "GIS经度": 16,
     "GIS纬度": 16,
+    "状态": 10,
+    "原行号": 9,
     "异常原因": 44,
-    "审核状态": 22,
 }
 
 TEXT_COLUMNS = {
@@ -49,6 +77,10 @@ TEXT_COLUMNS = {
     "GIS经度",
     "GIS纬度",
 }
+
+
+def _status(row: dict[str, Any]) -> str:
+    return "待审核" if row.get("review_status") == "待审核" else "正常"
 
 
 def build_archive_export(
@@ -62,28 +94,24 @@ def build_archive_export(
 
     _write_sheet(
         result_sheet,
-        list(ARCHIVE_FIELDS),
+        RESULT_HEADERS,
         [_export_values(row) for row in normal_rows],
     )
 
     anomaly_sheet = workbook.create_sheet("异常明细")
-    anomaly_headers = ["原行号", *ARCHIVE_FIELDS, "异常原因", "审核状态"]
-    anomaly_values = []
-    for row in anomaly_rows:
-        status = (
-            "待审核"
-            if row.get("review_status") == "待审核"
-            else "已排除异常（已恢复正常）"
-        )
-        anomaly_values.append(
+    anomaly_headers = ["原行号", *RESULT_HEADERS[1:], "异常原因"]
+    _write_sheet(
+        anomaly_sheet,
+        anomaly_headers,
+        [
             [
                 row.get("row_no"),
-                *_export_values(row),
+                *_export_values(row)[1:],
                 row.get("anomaly_reasons", ""),
-                status,
             ]
-        )
-    _write_sheet(anomaly_sheet, anomaly_headers, anomaly_values)
+            for row in anomaly_rows
+        ],
+    )
 
     buffer = BytesIO()
     workbook.save(buffer)
@@ -92,6 +120,7 @@ def build_archive_export(
 
 def _export_values(row: dict[str, Any]) -> list[Any]:
     return [
+        row.get("row_no"),
         row.get("license_no", ""),
         row.get("customer_name", ""),
         row.get("customer_code", ""),
@@ -115,6 +144,7 @@ def _export_values(row: dict[str, Any]) -> list[Any]:
         row.get("is_national_collection_point", ""),
         row.get("gis_lng", ""),
         row.get("gis_lat", ""),
+        _status(row),
     ]
 
 

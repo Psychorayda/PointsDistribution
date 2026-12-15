@@ -204,6 +204,7 @@ class PointFormulaPayload(BaseModel):
     name: str
     margin_rate: float = 0.025
     consumption_rate: float = 1.05
+    price_class_points: dict[str, int] | None = None
     nurture_loss_formula: str = "max(-spread, 0)"
     nurture_loss_rounding: str = "ceil"
     nurture_base_formula: str = "wholesale_price * margin_rate * is_inversion"
@@ -1316,10 +1317,12 @@ def delete_inventory_records(
 
 @app.post("/api/inventory/versions/{version_id}/records/export-selected")
 def export_selected_inventory_records(
-    version_id: int, payload: BatchIdsPayload
+    version_id: int, payload: BatchIdsPayload, unit: str = "box"
 ) -> Response:
     return export_inventory_version(
-        version_id, ",".join(str(value) for value in payload.ids)
+        version_id,
+        ",".join(str(value) for value in payload.ids),
+        unit=unit,
     )
 
 
@@ -1329,7 +1332,9 @@ def inventory_history(code: str = "") -> list[dict]:
 
 
 @app.get("/api/inventory/versions/{version_id}/export")
-def export_inventory_version(version_id: int, ids: str = "") -> Response:
+def export_inventory_version(
+    version_id: int, ids: str = "", unit: str = "box"
+) -> Response:
     try:
         version = inventory_store.get_version(version_id)
     except NotFoundError as exc:
@@ -1347,7 +1352,9 @@ def export_inventory_version(version_id: int, ids: str = "") -> Response:
         ]
         anomaly_rows = [row for row in all_rows if row["anomaly_reasons"]]
 
-    data = build_inventory_export(version, normal_rows, anomaly_rows)
+    data = build_inventory_export(
+        version, normal_rows, anomaly_rows, unit=unit
+    )
     suffix = "_所选" if selected is not None else ""
     filename = f"商品库存_清洗结果_{version['version_key']}{suffix}.xlsx"
     headers = {
@@ -1921,13 +1928,30 @@ def create_point_formula(payload: PointFormulaPayload) -> dict:
 def update_point_formula(
     scheme_id: int, payload: PointFormulaPayload
 ) -> dict:
+    recalculated_latest = None
+    recalculate_error = ""
+    old_scheme = None
     try:
+        old_scheme = point_formula_store.get_scheme(scheme_id)
         scheme = point_formula_store.update_scheme(
             scheme_id,
             payload.model_dump(exclude={"base_revision"}),
             base_revision=payload.base_revision,
         )
         history = point_formula_store.get_history(scheme_id)
+        if (
+            old_scheme is not None
+            and scheme.get("is_active")
+            and scheme["revision"] == old_scheme["revision"]
+            and scheme["price_class_points"]
+            != old_scheme["price_class_points"]
+        ):
+            try:
+                recalculated_latest = (
+                    product_point_store.recalculate_latest_with_scheme(scheme)
+                )
+            except ProductPointError as exc:
+                recalculate_error = str(exc)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except PointFormulaConflictError as exc:
@@ -1938,6 +1962,16 @@ def update_point_formula(
         "scheme": scheme,
         "schemes": point_formula_store.list_schemes(),
         "history": history,
+        "version_upgraded": bool(
+            old_scheme and scheme["revision"] > old_scheme["revision"]
+        ),
+        "price_class_points_changed": bool(
+            old_scheme
+            and scheme["price_class_points"]
+            != old_scheme["price_class_points"]
+        ),
+        "recalculated_latest": recalculated_latest,
+        "recalculate_error": recalculate_error,
     }
 
 

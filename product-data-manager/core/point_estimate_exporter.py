@@ -38,6 +38,49 @@ def _widths(ws, widths):
         ws.column_dimensions[get_column_letter(i)].width = w
 
 
+def _fmt_points(value: Any) -> str:
+    try:
+        return f"{int(round(float(value or 0))):,}"
+    except (TypeError, ValueError):
+        return str(value or 0)
+
+
+def _fmt_box(value: Any) -> str:
+    if value is None or value == "":
+        return "—"
+    try:
+        return f"{float(value):,.3f}"
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _fmt_signed_box(value: Any) -> str:
+    if value is None or value == "":
+        return "—"
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    return f"{'+' if number > 0 else ''}{_fmt_box(number)}"
+
+
+def _fmt_signed_units(value: Any) -> str:
+    try:
+        number = round(float(value or 0))
+    except (TypeError, ValueError):
+        number = 0
+    return f"{'+' if number > 0 else ''}{_fmt_points(number)}"
+
+
+def _fmt_share(value: Any) -> str:
+    if value is None or value == "":
+        return "—"
+    try:
+        return f"{float(value):.1f}%"
+    except (TypeError, ValueError):
+        return str(value)
+
+
 def build_point_estimate_export(detail: dict, result: dict, customer_details: Iterable[dict] | None = None) -> bytes:
     wb = Workbook(write_only=True)
     s = result.get("summary") or {}
@@ -72,69 +115,149 @@ def build_point_estimate_export(detail: dict, result: dict, customer_details: It
     ]:
         _row(ws, [k, v])
 
-    ws = wb.create_sheet("商品汇总")
-    headers = ["优先级", "商品名称", "条码", "库存编码", "本期积分", "库存（箱）", "库存（条）", "目标（箱）", "目标（条）", "预计需求（条）", "预计需求（箱）", "与目标差（条）", "与目标差（箱）", "目标达成率%", "与库存差（箱）", "库存覆盖率%", "使用积分", "使用占比%", "独立需求（条）", "匹配状态"]
+    ws = wb.create_sheet("商品明细")
+    headers = [
+        "商品名称",
+        "预计需求（箱/条）",
+        "与目标差（箱/条）",
+        "与库存差（箱/条）",
+        "使用积分",
+        "使用占比",
+        "独立需求（箱/条）",
+    ]
     _header(ws, headers)
-    _widths(ws, [8, 32, 16, 12, 10, 12, 12, 12, 12, 14, 14, 14, 14, 12, 14, 12, 14, 12, 16, 12])
+    _widths(ws, [32, 24, 24, 24, 14, 12, 24])
     for p in products:
-        _row(ws, [p.get("priority_rank"), p.get("name"), p.get("barcode"), p.get("inventory_code"), p.get("points"), p.get("stock_box"), p.get("stock_carton"), p.get("target_box"), p.get("target_carton"), p.get("demand_units"), p.get("demand_box"), p.get("gap_target_units"), p.get("gap_target_box"), p.get("target_achievement"), p.get("gap_stock_box"), p.get("coverage_rate"), p.get("used_points"), p.get("used_share"), p.get("standalone_demand_units"), p.get("match_status")])
+        stock_gap_units = (
+            float(p.get("demand_units") or 0)
+            - float(p.get("stock_carton") or 0)
+        )
+        _row(
+            ws,
+            [
+                p.get("name"),
+                f"{_fmt_box(p.get('demand_box'))} 箱 / {_fmt_points(p.get('demand_units'))} 条",
+                f"{_fmt_signed_box(p.get('gap_target_box'))} 箱 / {_fmt_signed_units(p.get('gap_target_units'))} 条",
+                f"{_fmt_signed_box(p.get('gap_stock_box'))} 箱 / {_fmt_signed_units(stock_gap_units)} 条",
+                _fmt_points(p.get("used_points")),
+                _fmt_share(p.get("used_share")),
+                f"{_fmt_box(p.get('standalone_demand_box'))} 箱 / {_fmt_points(p.get('standalone_demand_units'))} 条",
+            ],
+        )
 
     ws = wb.create_sheet("积分段汇总")
-    headers = ["积分段", "下限", "上限", "客户数", "总积分", "户均积分", "预计需求（条）", "预计需求（箱）", "预计使用积分", "剩余总积分", "使用率%", "剩余占比%", "末位初始潜力", "末位剩余潜力", "保底要求", "末位保留率%", "保底状态", "末位实际兑换"]
+    headers = [
+        "积分段",
+        "客户数",
+        "总积分",
+        "户均",
+        "已用积分",
+        "剩余总积分",
+        "使用率",
+        "单户累计上限（政策）",
+    ]
     _header(ws, headers)
-    _widths(ws, [16, 8, 10, 10, 14, 12, 14, 14, 14, 14, 10, 10, 16, 16, 14, 14, 12, 14])
+    _widths(ws, [16, 10, 14, 12, 14, 14, 10, 22])
     for t in tiers:
-        _row(ws, [t.get("label"), t.get("lower"), t.get("upper") if t.get("upper") is not None else "开放", t.get("customer_count"), t.get("total_points"), t.get("avg_points"), t.get("total_demand_units"), t.get("total_demand_box"), t.get("total_used_points"), t.get("remaining_points"), t.get("usage_rate"), t.get("remaining_ratio"), t.get("last_base_potential"), t.get("last_before_potential"), t.get("last_guard_required"), t.get("last_retention_rate"), "达标" if t.get("last_guard_ok") else "不足", t.get("last_actual_units")])
+        per = t.get("per_product") or []
+        last = per[-1] if per else {}
+        _row(
+            ws,
+            [
+                t.get("label"),
+                t.get("customer_count"),
+                t.get("total_points"),
+                t.get("avg_points"),
+                t.get("total_used_points"),
+                t.get("remaining_points"),
+                _fmt_share(t.get("usage_rate")),
+                last.get("policy_cumulative_points", 0),
+            ],
+        )
 
     ws = wb.create_sheet("上限矩阵")
-    _header(ws, ["积分段", "下限", "上限", "客户数"] + [f"{p.get('name')}（上限/户）" for p in products])
-    _widths(ws, [16, 8, 10, 10] + [18] * len(products))
+    _header(
+        ws,
+        ["积分段", "客户数"] + [p.get("name") for p in products],
+    )
+    _widths(ws, [16, 10] + [18] * len(products))
     for t in tiers:
         cells = []
         for p in products:
             caps = p.get("caps") or [0] * len(tiers)
             idx = t.get("seq", 1) - 1
             cells.append(caps[idx] if idx < len(caps) else 0)
-        _row(ws, [t.get("label"), t.get("lower"), t.get("upper") if t.get("upper") is not None else "开放", t.get("customer_count"), *cells])
-    _row(ws, ["预计需求（箱）", "", "", ""] + [p.get("demand_box") for p in products])
-
-    ws = wb.create_sheet("单户政策积分")
-    headers = ["积分段", "客户数"]
-    for p in products:
-        headers += [f"{p.get('name')}_单户单品使用积分", f"{p.get('name')}_单户累计使用积分"]
-    _header(ws, headers)
-    _widths(ws, [16, 10] + [22] * (len(products) * 2))
-    for t in tiers:
-        vals = [t.get("label"), t.get("customer_count")]
-        per = t.get("per_product") or []
-        for i in range(len(products)):
-            e = per[i] if i < len(per) else {}
-            vals += [e.get("policy_points", 0), e.get("policy_cumulative_points", 0)]
-        _row(ws, vals)
+        _row(
+            ws,
+            [t.get("label"), t.get("customer_count"), *cells],
+        )
+    _row(
+        ws,
+        ["预计消耗（箱）", ""]
+        + [p.get("demand_box") for p in products],
+    )
 
     ws = wb.create_sheet("客户明细")
-    headers = ["客户编码", "客户名称", "所属区县", "档位", "当前可用积分", "积分段"]
+    headers = [
+        "客户编码",
+        "客户名称",
+        "区县",
+        "档位",
+        "积分段",
+        "当前积分",
+        "合计使用",
+        "最终剩余",
+        "使用率",
+    ]
     for p in products:
         n = p.get("name")
-        headers += [f"{n}_理论量", f"{n}_设置上限", f"{n}_实际量", f"{n}_使用积分", f"{n}_剩余积分"]
-    headers += ["合计使用积分", "最终剩余积分", "使用率%"]
+        headers += [
+            f"{n}_理论量",
+            f"{n}_设置上限",
+            f"{n}_实际量",
+            f"{n}_使用积分",
+            f"{n}_剩余积分",
+        ]
     _header(ws, headers)
-    _widths(ws, [16, 26, 12, 10, 14, 14] + [14] * (len(products) * 5) + [16, 16, 10])
+    _widths(ws, [16, 26, 12, 10, 14, 14, 16, 16, 10] + [14] * (len(products) * 5))
     if customer_details is not None:
         for row in customer_details:
-            vals = [row.get("customer_code"), row.get("customer_name"), row.get("district"), row.get("tier_text"), row.get("available_points"), row.get("tier_label")]
+            vals = [
+                row.get("customer_code"),
+                row.get("customer_name"),
+                row.get("district"),
+                row.get("tier_text"),
+                row.get("tier_label"),
+                row.get("available_points"),
+                row.get("total_used"),
+                row.get("final_remaining"),
+                _fmt_share(row.get("usage_rate")),
+            ]
             steps = row.get("steps") or []
             for i in range(len(products)):
                 st = steps[i] if i < len(steps) else {}
-                vals += [st.get("theoretical", 0), st.get("cap", 0), st.get("actual", 0), st.get("used", 0), st.get("remaining", 0)]
-            vals += [row.get("total_used", 0), row.get("final_remaining", 0), row.get("usage_rate", 0)]
+                vals += [
+                    st.get("theoretical", 0),
+                    st.get("cap", 0),
+                    st.get("actual", 0),
+                    st.get("used", 0),
+                    st.get("remaining", 0),
+                ]
             _row(ws, vals)
 
     ws = wb.create_sheet("预警清单")
-    _header(ws, ["级别", "类型", "商品/积分段", "内容"])
-    _widths(ws, [10, 18, 20, 90])
+    _header(ws, ["级别", "类型", "提示内容"])
+    _widths(ws, [10, 18, 90])
+    level_labels = {"danger": "严重", "warning": "警告", "info": "提示"}
     for w in result.get("warnings") or []:
-        _row(ws, [w.get("level"), w.get("type"), w.get("product_id") or w.get("tier_seq") or "", w.get("message")])
+        _row(
+            ws,
+            [
+                level_labels.get(w.get("level"), w.get("level") or "提示"),
+                w.get("type"),
+                w.get("message"),
+            ],
+        )
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()

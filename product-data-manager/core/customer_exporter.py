@@ -7,32 +7,46 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .customer_cleaner import CUSTOMER_FIELDS
-
 HEADER_FILL = PatternFill("solid", fgColor="1F4E78")
 HEADER_FONT = Font(color="FFFFFF", bold=True, size=11, name="Microsoft YaHei")
 BODY_FONT = Font(size=10, name="Microsoft YaHei")
 THIN = Side(style="thin", color="D9E2EC")
 BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 
+RESULT_HEADERS = [
+    "行号",
+    "客户编码",
+    "客户名称",
+    "市场部",
+    "客户经理",
+    "档位",
+    "积分档位",
+    "积分区间",
+    "累计获得积分",
+    "累计使用积分",
+    "累计过期积分",
+    "当前可用积分",
+    "即将过期积分",
+    "状态",
+]
+
 COLUMN_WIDTHS = {
+    "行号": 9,
     "原行号": 9,
     "客户编码": 15,
     "客户名称": 11,
-    "所属区县": 20,
     "市场部": 16,
     "客户经理": 11,
     "档位": 10,
-    "业态": 12,
+    "积分档位": 10,
+    "积分区间": 14,
     "累计获得积分": 13,
     "累计使用积分": 13,
     "累计过期积分": 13,
     "当前可用积分": 13,
     "即将过期积分": 13,
-    "积分档位": 10,
-    "积分区间": 14,
+    "状态": 10,
     "异常原因": 44,
-    "审核状态": 22,
 }
 
 TEXT_COLUMNS = {"客户编码"}
@@ -43,6 +57,10 @@ POINT_COLUMNS = {
     "当前可用积分",
     "即将过期积分",
 }
+
+
+def _status(row: dict[str, Any]) -> str:
+    return "待审核" if row.get("review_status") == "待审核" else "正常"
 
 
 def build_customer_export(
@@ -56,35 +74,24 @@ def build_customer_export(
 
     _write_sheet(
         result_sheet,
-        [*CUSTOMER_FIELDS, "积分档位", "积分区间"],
+        RESULT_HEADERS,
         [_export_values(row) for row in normal_rows],
     )
 
     anomaly_sheet = workbook.create_sheet("异常明细")
-    anomaly_headers = [
-        "原行号",
-        *CUSTOMER_FIELDS,
-        "积分档位",
-        "积分区间",
-        "异常原因",
-        "审核状态",
-    ]
-    anomaly_values = []
-    for row in anomaly_rows:
-        status = (
-            "待审核"
-            if row.get("review_status") == "待审核"
-            else "已排除异常（已恢复正常）"
-        )
-        anomaly_values.append(
+    anomaly_headers = ["原行号", *RESULT_HEADERS[1:], "异常原因"]
+    _write_sheet(
+        anomaly_sheet,
+        anomaly_headers,
+        [
             [
                 row.get("row_no"),
-                *_export_values(row),
+                *_export_values(row)[1:],
                 row.get("anomaly_reasons", ""),
-                status,
             ]
-        )
-    _write_sheet(anomaly_sheet, anomaly_headers, anomaly_values)
+            for row in anomaly_rows
+        ],
+    )
 
     buffer = BytesIO()
     workbook.save(buffer)
@@ -92,21 +99,22 @@ def build_customer_export(
 
 
 def _export_values(row: dict[str, Any]) -> list[Any]:
+    point_tier = row.get("point_tier")
     return [
+        row.get("row_no"),
         row.get("customer_code", ""),
         row.get("customer_name", ""),
-        row.get("district", ""),
         row.get("market_dept", ""),
         row.get("manager_name", ""),
         row.get("tier_text", ""),
-        row.get("business_type", ""),
+        f"第{point_tier}档" if point_tier else "—",
+        row.get("point_range_label", ""),
         row.get("earned_points"),
         row.get("used_points"),
         row.get("expired_points"),
         row.get("available_points"),
         row.get("expiring_points"),
-        row.get("point_tier"),
-        row.get("point_range_label", ""),
+        _status(row),
     ]
 
 

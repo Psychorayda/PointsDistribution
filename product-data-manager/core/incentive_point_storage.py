@@ -668,7 +668,8 @@ class IncentivePointStorage:
             nurture_version = connection.execute(
                 """
                 SELECT id, version_key, price_version_id,
-                       price_version_key, source_filename, created_at
+                       price_version_key, source_filename, created_at,
+                       item_count
                 FROM product_point_versions WHERE id = ?
                 """,
                 (nurture_version_id,),

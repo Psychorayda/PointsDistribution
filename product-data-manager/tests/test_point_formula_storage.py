@@ -149,6 +149,111 @@ class PointFormulaStorageTests(unittest.TestCase):
         self.assertEqual(incentive_entries["溢价乙"]["spread_points"], 100)
         self.assertEqual(incentive_entries["溢价乙"]["estimated_points"], 110)
 
+    def test_price_class_points_follow_scheme_version(self) -> None:
+        active = self.store.get_active_scheme()
+        self.assertEqual(active["price_class_points"]["超一类"], 4)
+        self.assertEqual(len(self.store.get_history(active["id"])), 1)
+
+        class_points = dict(active["price_class_points"])
+        class_points["超一类"] = 9
+        updated = self.store.update_scheme(
+            active["id"],
+            self.scheme_payload(
+                active, price_class_points=class_points
+            ),
+            base_revision=active["revision"],
+        )
+        self.assertEqual(updated["revision"], 1)
+        self.assertEqual(updated["price_class_points"]["超一类"], 9)
+        history = self.store.get_history(active["id"])
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["price_class_points"]["超一类"], 9)
+
+        upgraded = self.store.update_scheme(
+            active["id"],
+            self.scheme_payload(
+                updated,
+                nurture_loss_formula="max(-spread, 0) + 1",
+                price_class_points=class_points,
+            ),
+            base_revision=updated["revision"],
+        )
+        self.assertEqual(upgraded["revision"], 2)
+        history = self.store.get_history(active["id"])
+        self.assertEqual([item["revision"] for item in history], [2, 1])
+        self.assertEqual(
+            history[0]["price_class_points"]["超一类"], 9
+        )
+        self.assertEqual(
+            history[1]["price_class_points"]["超一类"], 9
+        )
+
+        invalid = dict(class_points)
+        invalid["二类"] = -1
+        with self.assertRaises(PointFormulaError):
+            self.store.update_scheme(
+                active["id"],
+                self.scheme_payload(upgraded, price_class_points=invalid),
+                base_revision=upgraded["revision"],
+            )
+
+    def test_price_class_points_change_recalculates_latest(self) -> None:
+        price_store = PriceStorage(self.db_path)
+        formula_store = self.store
+        active = formula_store.get_active_scheme()
+        result = PriceCleanResult(
+            version_key="2026-11",
+            source_filename="2026-11价格采集.xlsx",
+            rows=[
+                make_row(1, "倒挂甲", "6900000000001", "超一类", 200, 170),
+                make_row(2, "溢价乙", "6900000000002", "二类", 100, 200),
+            ],
+            warnings=[],
+        )
+        price_version = price_store.create_version(result)
+        nurture_store = ProductPointStorage(self.db_path)
+        version = nurture_store.create_from_price_version(
+            price_version,
+            price_store.get_all_records(price_version["id"]),
+        )
+        detail = nurture_store.get_version_detail(version["id"])
+        payload = [
+            {
+                "item_id": entry["item_id"],
+                "is_enabled": False,
+                "is_manual": False,
+                "current_points": entry["current_points"],
+            }
+            for entry in detail["entries"]
+        ]
+        saved = nurture_store.save_version(version["id"], payload)
+        self.assertEqual(
+            {
+                entry["name"]: entry
+                for entry in saved["entries"]
+            }["倒挂甲"]["estimated_points"],
+            4,
+        )
+
+        class_points = dict(active["price_class_points"])
+        class_points["超一类"] = 7
+        updated = formula_store.update_scheme(
+            active["id"],
+            self.scheme_payload(
+                active, price_class_points=class_points
+            ),
+            base_revision=active["revision"],
+        )
+        summary = nurture_store.recalculate_latest_with_scheme(updated)
+        self.assertEqual(summary["item_count"], 2)
+        recalculated = nurture_store.get_version_detail(version["id"])
+        entries = {
+            entry["name"]: entry for entry in recalculated["entries"]
+        }
+        self.assertEqual(entries["倒挂甲"]["raw_class_points"], 7)
+        self.assertEqual(entries["倒挂甲"]["estimated_points"], 7)
+        self.assertEqual(entries["倒挂甲"]["current_points"], 7)
+
 
 if __name__ == "__main__":
     unittest.main()

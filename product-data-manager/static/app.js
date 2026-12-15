@@ -873,10 +873,8 @@
         const total = Number(summary.total_rows || 0);
         const pending = Number(summary.pending_rows || 0);
         const cloudPos = Number(summary.cloud_pos_count || 0);
-        const depts = summary.market_depts || [];
-        const deptTotal = depts.reduce(
-          (sum, item) => sum + Number(item.count || 0),
-          0
+        const nationalPoint = Number(
+          summary.national_collection_point_count || 0
         );
         return [
           {
@@ -892,16 +890,10 @@
             hint: `占比 ${formatRatio(pending, total)}`,
           },
           {
-            label: "各营销部客户数",
-            value: deptTotal,
+            label: "国采点客户数",
+            value: nationalPoint,
             tone: "blue",
-            hint: depts.length
-              ? "各市场部客户数及占比"
-              : "暂无市场部数据",
-            lines: depts.map(
-              (item) =>
-                `${item.name} ${item.count}（${formatRatio(item.count, total)}）`
-            ),
+            hint: `占比 ${formatRatio(nationalPoint, total)}`,
           },
           {
             label: "云POS客户数",
@@ -972,7 +964,7 @@
       reviewEndpoint: (recordId) =>
         `/api/inventory/records/${recordId}/review`,
       exportEndpoint: (versionId) =>
-        `/api/inventory/versions/${versionId}/export`,
+        `/api/inventory/versions/${versionId}/export?unit=${state.inventoryUnit}`,
       searchPlaceholder: "搜索卷烟编码或名称",
       uploadTitle: "上传库存数据",
       uploadHint: "点击选择或拖入 .xlsx 文件",
@@ -1570,6 +1562,7 @@
     history: [],
     metadata: null,
     error: "",
+    activeField: "nurture_loss_formula",
   };
 
   let viewSeq = 0;
@@ -1665,6 +1658,9 @@
 
   const $ = (id) => document.getElementById(id);
   const els = {
+    sidebarToggle: $("sidebarToggle"),
+    navBack: $("navBack"),
+    breadcrumb: $("breadcrumb"),
     uploadTrigger: $("uploadTrigger"),
     fileInput: $("fileInput"),
     versionCount: $("versionCount"),
@@ -1728,6 +1724,7 @@
     formulaRevision: $("formulaRevision"),
     formulaMarginRate: $("formulaMarginRate"),
     formulaConsumptionRate: $("formulaConsumptionRate"),
+    formulaPriceClassPoints: $("formulaPriceClassPoints"),
     formulaSections: $("formulaSections"),
     formulaError: $("formulaError"),
     formulaHistory: $("formulaHistory"),
@@ -1938,6 +1935,335 @@
       <path d="M4 7h16M9 7V5h6v2M7 7l1 12h8l1-12M10 11v5M14 11v5"
             fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
     </svg>`;
+
+  const SIDEBAR_STORAGE_KEY = "pdm.sidebarCollapsed";
+  const NAV_MODULE_LABELS = {
+    center: "版本中心",
+    product: "商品信息",
+    archive: "客户档案",
+    price: "采集价格",
+    inventory: "商品库存",
+    customer: "客户积分",
+    points: "商品积分",
+    estimate: "积分测算",
+    settings: "系统设置",
+  };
+  const NAV_SETTINGS_LABELS = {
+    calendar: "访销日历",
+    "point-range": "积分区间",
+    "point-formula": "积分公式",
+  };
+  const NAV_POINTS_TAB_LABELS = {
+    nurture: "培育商品积分",
+    incentive: "激励商品积分",
+  };
+  const navState = { history: [], suppress: false, ready: false };
+
+  function currentNavView() {
+    if (settingsState.active) {
+      return {
+        key: `settings:${settingsState.section}`,
+        module: "settings",
+        section: settingsState.section,
+      };
+    }
+    if (state.module === "points") {
+      return {
+        key: `points:${pointsState.tab}`,
+        module: "points",
+        tab: pointsState.tab,
+      };
+    }
+    if (state.module === "estimate") {
+      return { key: "estimate", module: "estimate" };
+    }
+    if (state.module === "center") {
+      return { key: "center", module: "center" };
+    }
+    return { key: state.module, module: state.module };
+  }
+
+  function parentNavView(view) {
+    if (!view) {
+      return null;
+    }
+    if (view.module === "settings") {
+      if (view.section && view.section !== "calendar") {
+        return {
+          key: "settings:calendar",
+          module: "settings",
+          section: "calendar",
+        };
+      }
+      return { key: "center", module: "center" };
+    }
+    if (view.module === "points" && view.tab === "incentive") {
+      return {
+        key: "points:nurture",
+        module: "points",
+        tab: "nurture",
+      };
+    }
+    if (view.module === "center") {
+      return null;
+    }
+    return { key: "center", module: "center" };
+  }
+
+  function pushNavHistory(targetView = null) {
+    if (!navState.ready || navState.suppress) {
+      return;
+    }
+    const current = currentNavView();
+    if (targetView && current.key === targetView.key) {
+      return;
+    }
+    const last = navState.history[navState.history.length - 1];
+    if (!last || last.key !== current.key) {
+      navState.history.push({ ...current });
+      if (navState.history.length > 50) {
+        navState.history.shift();
+      }
+    }
+  }
+
+  function renderNavTrail() {
+    if (!els.breadcrumb || !els.navBack) {
+      return;
+    }
+    const view = currentNavView();
+    const items = [];
+    if (view.module === "center") {
+      items.push({ label: "版本中心", current: true });
+    } else {
+      items.push({
+        label: "版本中心",
+        view: { key: "center", module: "center" },
+      });
+      if (view.module === "settings") {
+        items.push({
+          label: "系统设置",
+          view: {
+            key: "settings:calendar",
+            module: "settings",
+            section: "calendar",
+          },
+        });
+        items.push({
+          label: NAV_SETTINGS_LABELS[view.section] || "设置",
+          current: true,
+        });
+      } else if (view.module === "points") {
+        items.push({
+          label: "商品积分",
+          view: { key: "points:nurture", module: "points", tab: "nurture" },
+        });
+        items.push({
+          label: NAV_POINTS_TAB_LABELS[view.tab] || "商品积分",
+          current: true,
+        });
+      } else {
+        items.push({
+          label: NAV_MODULE_LABELS[view.module] || "数据管理",
+          current: true,
+        });
+      }
+    }
+
+    els.breadcrumb.replaceChildren();
+    items.forEach((item, index) => {
+      if (index > 0) {
+        const sep = document.createElement("span");
+        sep.className = "breadcrumb-sep";
+        sep.textContent = "/";
+        els.breadcrumb.append(sep);
+      }
+      if (item.current || !item.view) {
+        const span = document.createElement("span");
+        span.className = "breadcrumb-item is-current";
+        span.setAttribute("aria-current", "page");
+        span.textContent = item.label;
+        els.breadcrumb.append(span);
+        return;
+      }
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "breadcrumb-item breadcrumb-link";
+      button.textContent = item.label;
+      button.addEventListener("click", () => {
+        guardNavigation(() => navigateToView(item.view));
+      });
+      els.breadcrumb.append(button);
+    });
+
+    const canBack = Boolean(
+      navState.history.length || parentNavView(view)
+    );
+    els.navBack.disabled = !canBack;
+  }
+
+  async function applyNavView(view) {
+    if (!view) {
+      return;
+    }
+    if (view.module === "settings") {
+      if (settingsState.active) {
+        switchSettingsSection(view.section || "calendar");
+      } else {
+        enterSettings(view.section || "calendar");
+      }
+      return;
+    }
+    if (view.module === "points") {
+      if (state.module !== "points" || !state.initialized) {
+        await activateModule("points");
+      } else if (settingsState.active) {
+        exitSettings();
+      }
+      if (view.tab && pointsState.tab !== view.tab) {
+        await switchPointsTab(view.tab, { force: true });
+      }
+      return;
+    }
+    await activateModule(view.module || "center");
+  }
+
+  async function navigateToView(view) {
+    if (!view) {
+      return;
+    }
+    const previous = navState.suppress;
+    navState.suppress = true;
+    try {
+      await applyNavView(view);
+    } finally {
+      navState.suppress = previous;
+      renderNavTrail();
+    }
+  }
+
+  function discardSettingsDrafts() {
+    if (formulaState.draft) {
+      const selected = formulaState.schemes.find(
+        (scheme) => scheme.id === formulaState.selectedId
+      );
+      if (selected) {
+        formulaState.draft = cloneFormulaScheme(selected);
+        formulaState.baseline = formulaComparable(formulaState.draft);
+      }
+    }
+    if (settingsState.current && settingsState.draft) {
+      settingsState.draft = settingsState.current.boundaries.slice();
+    }
+    if (els.pointRangeBody) {
+      renderPointRangeTable();
+      updatePointRangeState();
+    }
+  }
+
+  function guardNavigation(action) {
+    if (settingsState.active && settingsHasUnsavedChanges()) {
+      openConfirm({
+        title: "放弃未保存的修改？",
+        text: "当前系统设置存在未保存的修改，继续操作将丢失这些修改。",
+        confirmLabel: "放弃修改",
+        danger: true,
+        action: () => {
+          discardSettingsDrafts();
+          action();
+        },
+      });
+      return;
+    }
+    if (pointsHasUnsavedChanges()) {
+      openConfirm({
+        title: "放弃未保存的修改？",
+        text: "当前商品积分有未保存的修改，继续操作将丢失这些修改。",
+        confirmLabel: "放弃修改",
+        danger: true,
+        action,
+      });
+      return;
+    }
+    if (estimateHasUnsavedChanges()) {
+      openConfirm({
+        title: "放弃未保存的修改？",
+        text: "当前积分测算方案有未保存的修改，继续操作将丢失这些修改。",
+        confirmLabel: "放弃修改",
+        danger: true,
+        action,
+      });
+      return;
+    }
+    action();
+  }
+
+  function navigateBack() {
+    const target = navState.history.length
+      ? navState.history[navState.history.length - 1]
+      : parentNavView(currentNavView());
+    if (!target) {
+      return;
+    }
+    guardNavigation(() => {
+      if (navState.history.length) {
+        navState.history.pop();
+      }
+      return navigateToView(target);
+    });
+  }
+
+  function applySidebarCollapsed(collapsed) {
+    const app = document.querySelector(".app");
+    if (!app || !els.sidebarToggle) {
+      return;
+    }
+    app.classList.toggle("is-sidebar-collapsed", collapsed);
+    els.sidebarToggle.setAttribute(
+      "aria-expanded",
+      collapsed ? "false" : "true"
+    );
+    els.sidebarToggle.setAttribute(
+      "aria-label",
+      collapsed ? "展开导航栏" : "收起导航栏"
+    );
+    els.sidebarToggle.title = collapsed ? "展开导航栏" : "收起导航栏";
+  }
+
+  function initSidebar() {
+    let collapsed = false;
+    try {
+      collapsed = localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+    } catch (error) {
+      collapsed = false;
+    }
+    for (const button of els.moduleButtons) {
+      if (!button.title) {
+        button.title = button.textContent.trim();
+      }
+    }
+    if (els.uploadTrigger && !els.uploadTrigger.title) {
+      els.uploadTrigger.title = "上传数据文件";
+    }
+    if (els.settingsButton && !els.settingsButton.title) {
+      els.settingsButton.title = "系统设置";
+    }
+    applySidebarCollapsed(collapsed);
+  }
+
+  function toggleSidebar() {
+    const app = document.querySelector(".app");
+    if (!app) {
+      return;
+    }
+    const collapsed = !app.classList.contains("is-sidebar-collapsed");
+    applySidebarCollapsed(collapsed);
+    try {
+      localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? "1" : "0");
+    } catch (error) {
+      // 忽略本地存储不可用的情况
+    }
+  }
 
   function config() {
     return MODULE_CONFIGS[state.module];
@@ -2303,6 +2629,15 @@
   }
 
   async function activateModule(moduleKey) {
+    const targetView =
+      moduleKey === "center"
+        ? { key: "center", module: "center" }
+        : moduleKey === "points"
+          ? { key: "points:nurture", module: "points", tab: "nurture" }
+          : moduleKey === "estimate"
+            ? { key: "estimate", module: "estimate" }
+            : { key: moduleKey, module: moduleKey };
+    pushNavHistory(targetView);
     closeFilterPopover();
     closeCycleModal();
     closeUploadWizard();
@@ -2346,6 +2681,7 @@
     renderBatchBar();
     clearView();
     await loadVersions();
+    renderNavTrail();
   }
 
   // ---------- version center ----------
@@ -2373,6 +2709,7 @@
   }
 
   async function activateCenter() {
+    pushNavHistory({ key: "center", module: "center" });
     if (settingsState.active) {
       exitSettings();
     }
@@ -2387,6 +2724,7 @@
     els.versionMeta.textContent =
       "周期在「系统设置 · 访销日历」中设定 · 这里负责更新数据、显示异常与跳转浏览";
     await loadCenter();
+    renderNavTrail();
   }
 
   async function loadCenter(monthId = centerState.monthId, weekId = centerState.weekId) {
@@ -4826,6 +5164,12 @@
     if (state.module === "product") {
       return `/api/versions/${versionId}/products/export-selected`;
     }
+    if (state.module === "inventory") {
+      return (
+        `${config().apiBase}/versions/${versionId}/records/export-selected` +
+        `?unit=${state.inventoryUnit}`
+      );
+    }
     return `${config().apiBase}/versions/${versionId}/records/export-selected`;
   }
 
@@ -5920,6 +6264,16 @@
       });
       return;
     }
+    if (
+      settingsState.active &&
+      settingsState.section !== section
+    ) {
+      pushNavHistory({
+        key: `settings:${section}`,
+        module: "settings",
+        section,
+      });
+    }
     settingsState.section = section;
     for (const button of els.settingsNavItems) {
       const active = button.dataset.settingsSection === section;
@@ -5945,14 +6299,21 @@
         "积分公式配置 · 保存后仅影响后续新生成的积分版本 · 历史版本保持原公式";
       if (!formulaState.loaded) {
         loadPointFormulas();
+      } else if (formulaState.draft) {
+        renderFormulaEditor();
       }
     } else {
       els.versionMeta.textContent =
         "积分区间配置 · 按当前可用积分划分 · 本期仅保存方案，不影响客户数据";
       if (!settingsState.loaded) {
         loadPointRanges();
+      } else {
+        renderPointRangeTable();
+        renderPointRangeMeta();
+        updatePointRangeState();
       }
     }
+    renderNavTrail();
   }
 
   async function loadCalendar() {
@@ -6157,6 +6518,13 @@
       switchSettingsSection(section);
       return;
     }
+    pushNavHistory({
+      key: `settings:${section}`,
+      module: "settings",
+      section,
+    });
+    const targetSection = section;
+    settingsState.section = targetSection;
     settingsState.active = true;
     closeDrawer();
     closeConfirm();
@@ -6180,6 +6548,7 @@
     document.title = "系统设置 · 数据管理";
 
     switchSettingsSection(section);
+    renderNavTrail();
   }
 
   function exitSettings() {
@@ -6222,6 +6591,7 @@
       els.versionMeta.textContent =
         "周期在「系统设置 · 访销日历」中设定 · 这里负责更新数据、显示异常与跳转浏览";
       document.title = "版本中心 · 数据管理";
+      renderNavTrail();
       return;
     }
 
@@ -6234,6 +6604,7 @@
         renderEstimateMatrix(); renderEstimateNotice(); renderEstimateTab();
         updateEstimateControls();
       }
+      renderNavTrail();
       return;
     }
 
@@ -6258,6 +6629,7 @@
       els.reasonBar.replaceChildren();
     }
     document.title = `${config().label} · 数据管理`;
+    renderNavTrail();
   }
 
   function askSavePointRanges() {
@@ -6415,11 +6787,36 @@
     { label: ")", token: ")" },
   ];
 
+  function formulaPriceClassDefs() {
+    const metadata = formulaState.metadata?.price_classes || [];
+    if (metadata.length) {
+      return metadata;
+    }
+    const keys = Object.keys(
+      formulaState.draft?.price_class_points || {}
+    );
+    return keys.map((key) => ({ key, label: key, default: 0 }));
+  }
+
+  function normalizeFormulaClassPoints(source) {
+    const result = {};
+    for (const item of formulaPriceClassDefs()) {
+      const raw = source ? source[item.key] : item.default;
+      const number = Number(raw);
+      result[item.key] =
+        Number.isFinite(number) ? number : Number(item.default || 0);
+    }
+    return result;
+  }
+
   function formulaSchemePayload(draft) {
     const payload = {
       name: String(draft.name || "").trim(),
       margin_rate: Number(draft.margin_rate || 0),
       consumption_rate: Number(draft.consumption_rate || 0),
+      price_class_points: normalizeFormulaClassPoints(
+        draft.price_class_points
+      ),
     };
     for (const key of FORMULA_FIELD_KEYS) {
       payload[key] = String(draft[key] || "").trim();
@@ -6436,6 +6833,9 @@
       name: scheme?.name || "",
       margin_rate: Number(scheme?.margin_rate || 0),
       consumption_rate: Number(scheme?.consumption_rate || 0),
+      price_class_points: normalizeFormulaClassPoints(
+        scheme?.price_class_points
+      ),
       revision: Number(scheme?.revision || 1),
     };
     for (const key of FORMULA_FIELD_KEYS) {
@@ -6485,6 +6885,18 @@
     }
     if (!Number.isFinite(consumption) || consumption < 0) {
       return "消耗率必须为非负数字";
+    }
+    for (const item of formulaPriceClassDefs()) {
+      const value = draft.price_class_points?.[item.key];
+      if (
+        value === null ||
+        value === undefined ||
+        value === "" ||
+        !Number.isInteger(Number(value)) ||
+        Number(value) < 0
+      ) {
+        return `${item.label}基础分必须为非负整数`;
+      }
     }
     for (const key of FORMULA_FIELD_KEYS) {
       if (!String(draft[key] || "").trim()) {
@@ -6665,6 +7077,104 @@
     return button;
   }
 
+  function renderFormulaPriceClassPoints() {
+    if (!els.formulaPriceClassPoints) {
+      return;
+    }
+    els.formulaPriceClassPoints.replaceChildren();
+    const draft = formulaState.draft;
+    if (!draft) {
+      return;
+    }
+    for (const item of formulaPriceClassDefs()) {
+      const label = document.createElement("label");
+      label.className = "formula-class-field";
+      const name = document.createElement("span");
+      name.className = "formula-class-label";
+      name.textContent = item.label;
+      const input = document.createElement("input");
+      input.type = "number";
+      input.min = "0";
+      input.step = "1";
+      input.inputMode = "numeric";
+      input.value = String(
+        draft.price_class_points?.[item.key] ?? item.default ?? 0
+      );
+      input.setAttribute("aria-label", `${item.label}基础分`);
+      input.addEventListener("input", () => {
+        if (!formulaState.draft) {
+          return;
+        }
+        if (!formulaState.draft.price_class_points) {
+          formulaState.draft.price_class_points = {};
+        }
+        const raw = input.value.trim();
+        formulaState.draft.price_class_points[item.key] =
+          raw === "" ? null : Number(raw);
+        updateFormulaState();
+      });
+      label.append(name, input);
+      els.formulaPriceClassPoints.append(label);
+    }
+  }
+
+  function renderFormulaTokenModules(
+    container,
+    input,
+    variables,
+    functions
+  ) {
+    container.replaceChildren();
+
+    const variableGroup = document.createElement("div");
+    variableGroup.className = "formula-token-group";
+    variableGroup.append(document.createTextNode("字段"));
+    for (const variable of variables) {
+      const button = formulaTokenButton(variable.label, variable.label);
+      button.addEventListener("click", () =>
+        insertFormulaToken(input, variable.label)
+      );
+      variableGroup.append(button);
+    }
+    container.append(variableGroup);
+
+    const operatorGroup = document.createElement("div");
+    operatorGroup.className = "formula-token-group";
+    operatorGroup.append(document.createTextNode("运算"));
+    for (const operator of FORMULA_OPERATORS) {
+      const button = formulaTokenButton(
+        operator.label,
+        operator.token,
+        "is-operator"
+      );
+      button.addEventListener("click", () =>
+        insertFormulaToken(input, operator.token)
+      );
+      operatorGroup.append(button);
+    }
+    container.append(operatorGroup);
+
+    const functionGroup = document.createElement("div");
+    functionGroup.className = "formula-token-group";
+    functionGroup.append(document.createTextNode("函数"));
+    for (const fn of functions) {
+      const token = `${fn.label}(`;
+      const button = formulaTokenButton(fn.label, token);
+      button.addEventListener("click", () =>
+        insertFormulaToken(input,token)
+      );
+      functionGroup.append(button);
+    }
+    for (const value of ["0", "1", "100"]) {
+      const button = formulaTokenButton(value, value, "is-operator");
+      button.addEventListener("click", () =>
+        insertFormulaToken(input, value)
+      );
+      functionGroup.append(button);
+    }
+    container.append(functionGroup);
+  }
+
   function renderFormulaSections() {
     els.formulaSections.replaceChildren();
     const draft = formulaState.draft;
@@ -6673,115 +7183,100 @@
     }
     const fields = formulaState.metadata?.formula_fields || [];
     const fieldByKey = new Map(fields.map((field) => [field.key, field]));
+    for (const key of FORMULA_FIELD_KEYS) {
+      if (!fieldByKey.has(key)) {
+        fieldByKey.set(key, { key, label: key, variables: null });
+      }
+    }
+    if (!FORMULA_FIELD_KEYS.includes(formulaState.activeField)) {
+      formulaState.activeField = FORMULA_FIELD_KEYS[0];
+    }
     const variables = formulaState.metadata?.variables || [];
     const functions = formulaState.metadata?.functions || [];
     const roundings = formulaState.metadata?.rounding_modes || [];
 
+    const selector = document.createElement("div");
+    selector.className = "formula-selector";
     for (const group of FORMULA_GROUPS) {
-      const section = document.createElement("section");
-      section.className = "formula-section";
-      const title = document.createElement("h3");
-      title.className = "formula-section-title";
-      title.textContent = group.title;
-      section.append(title);
-
+      const groupEl = document.createElement("div");
+      groupEl.className = "formula-selector-group";
+      const groupTitle = document.createElement("span");
+      groupTitle.className = "formula-selector-title";
+      groupTitle.textContent = group.title;
+      groupEl.append(groupTitle);
+      const buttons = document.createElement("div");
+      buttons.className = "formula-selector-buttons";
       for (const key of group.keys) {
-        const field = fieldByKey.get(key) || { key, label: key };
-        const roundingKey = key.replace(/_formula$/, "_rounding");
-        const row = document.createElement("div");
-        row.className = "formula-row";
-
-        const head = document.createElement("div");
-        head.className = "formula-row-head";
-        const label = document.createElement("span");
-        label.className = "formula-label";
-        label.textContent = field.label || key;
-        const rounding = document.createElement("select");
-        rounding.className = "formula-rounding";
-        rounding.setAttribute("aria-label", `${field.label || key}取整方式`);
-        for (const option of roundings) {
-          rounding.append(new Option(option.label, option.value));
+        const field = fieldByKey.get(key);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "formula-selector-btn";
+        if (key === formulaState.activeField) {
+          button.classList.add("is-active");
         }
-        rounding.value = draft[roundingKey] || "half_up";
-        rounding.addEventListener("change", () => {
-          formulaState.draft[roundingKey] = rounding.value;
-          updateFormulaState();
+        button.textContent = field.label || key;
+        button.setAttribute("aria-pressed", key === formulaState.activeField ? "true" : "false");
+        button.addEventListener("click", () => {
+          if (formulaState.activeField === key) {
+            return;
+          }
+          formulaState.activeField = key;
+          renderFormulaSections();
         });
-        head.append(label, rounding);
-        row.append(head);
-
-        const input = document.createElement("input");
-        input.type = "text";
-        input.className = "formula-input";
-        input.value = formulaToDisplay(draft[key] || "");
-        input.setAttribute("aria-label", `${field.label || key}公式`);
-        input.addEventListener("input", () => {
-          formulaState.draft[key] = formulaFromDisplay(input.value);
-          updateFormulaState();
-        });
-        row.append(input);
-
-        const tokens = document.createElement("div");
-        tokens.className = "formula-tokens";
-
-        const variableGroup = document.createElement("div");
-        variableGroup.className = "formula-token-group";
-        variableGroup.append(document.createTextNode("字段"));
-        const allowed = Array.isArray(field.variables)
-          ? new Set(field.variables)
-          : null;
-        const formulaVariables = allowed
-          ? variables.filter((variable) => allowed.has(variable.name))
-          : variables;
-        for (const variable of formulaVariables) {
-          const button = formulaTokenButton(variable.label, variable.label);
-          button.addEventListener("click", () =>
-            insertFormulaToken(input, variable.label)
-          );
-          variableGroup.append(button);
-        }
-        tokens.append(variableGroup);
-
-        const operatorGroup = document.createElement("div");
-        operatorGroup.className = "formula-token-group";
-        operatorGroup.append(document.createTextNode("运算"));
-        for (const operator of FORMULA_OPERATORS) {
-          const button = formulaTokenButton(
-            operator.label,
-            operator.token,
-            "is-operator"
-          );
-          button.addEventListener("click", () =>
-            insertFormulaToken(input, operator.token)
-          );
-          operatorGroup.append(button);
-        }
-        tokens.append(operatorGroup);
-
-        const functionGroup = document.createElement("div");
-        functionGroup.className = "formula-token-group";
-        functionGroup.append(document.createTextNode("函数"));
-        for (const fn of functions) {
-          const token = `${fn.label}(`;
-          const button = formulaTokenButton(fn.label, token);
-          button.addEventListener("click", () =>
-            insertFormulaToken(input, token)
-          );
-          functionGroup.append(button);
-        }
-        for (const value of ["0", "1", "100"]) {
-          const button = formulaTokenButton(value, value, "is-operator");
-          button.addEventListener("click", () =>
-            insertFormulaToken(input, value)
-          );
-          functionGroup.append(button);
-        }
-        tokens.append(functionGroup);
-        row.append(tokens);
-        section.append(row);
+        buttons.append(button);
       }
-      els.formulaSections.append(section);
+      groupEl.append(buttons);
+      selector.append(groupEl);
     }
+    els.formulaSections.append(selector);
+
+    const field = fieldByKey.get(formulaState.activeField);
+    const key = field.key;
+    const roundingKey = key.replace(/_formula$/, "_rounding");
+    const editor = document.createElement("div");
+    editor.className = "formula-editor-panel";
+
+    const head = document.createElement("div");
+    head.className = "formula-editor-panel-head";
+    const label = document.createElement("span");
+    label.className = "formula-label";
+    label.textContent = field.label || key;
+    const rounding = document.createElement("select");
+    rounding.className = "formula-rounding";
+    rounding.setAttribute("aria-label", `${field.label || key}取整方式`);
+    for (const option of roundings) {
+      rounding.append(new Option(option.label, option.value));
+    }
+    rounding.value = draft[roundingKey] || "half_up";
+    rounding.addEventListener("change", () => {
+      formulaState.draft[roundingKey] = rounding.value;
+      updateFormulaState();
+    });
+    head.append(label, rounding);
+    editor.append(head);
+
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "formula-input";
+    input.value = formulaToDisplay(draft[key] || "");
+    input.setAttribute("aria-label", `${field.label || key}公式`);
+    input.addEventListener("input", () => {
+      formulaState.draft[key] = formulaFromDisplay(input.value);
+      updateFormulaState();
+    });
+    editor.append(input);
+
+    const tokens = document.createElement("div");
+    tokens.className = "formula-tokens";
+    const allowed = Array.isArray(field.variables)
+      ? new Set(field.variables)
+      : null;
+    const formulaVariables = allowed
+      ? variables.filter((variable) => allowed.has(variable.name))
+      : variables;
+    renderFormulaTokenModules(tokens, input, formulaVariables, functions);
+    editor.append(tokens);
+    els.formulaSections.append(editor);
   }
 
   function renderFormulaHistory() {
@@ -6822,9 +7317,16 @@
       }
       const meta = document.createElement("div");
       meta.className = "settings-history-meta";
+      const classText = formulaPriceClassDefs()
+        .map(
+          (def) =>
+            `${def.label} ${Number(item.price_class_points?.[def.key] ?? 0)}`
+        )
+        .join(" / ");
       meta.textContent =
         `${item.name} · 盈利率 ${formatRatePercent(item.margin_rate)} · ` +
-        `消耗率 ${formatRatePercent(item.consumption_rate)}`;
+        `消耗率 ${formatRatePercent(item.consumption_rate)}` +
+        (classText ? ` · 价类基础分：${classText}` : "");
       element.append(date, meta);
       els.formulaHistory.append(element);
     }
@@ -6859,6 +7361,7 @@
   }
 
   function renderFormulaEditor() {
+    renderFormulaPriceClassPoints();
     renderFormulaSections();
     renderFormulaMeta();
   }
@@ -6915,6 +7418,8 @@
         await selectFormulaScheme(target, { force: true });
       } else {
         formulaState.draft = null;
+        renderFormulaPriceClassPoints();
+        renderFormulaSections();
         renderFormulaMeta();
       }
     } catch (error) {
@@ -6946,7 +7451,11 @@
       name,
       margin_rate: 0.025,
       consumption_rate: 1.05,
+      price_class_points: {},
     };
+    for (const item of formulaPriceClassDefs()) {
+      draft.price_class_points[item.key] = Number(item.default || 0);
+    }
     for (const field of formulaState.metadata?.formula_fields || []) {
       draft[field.key] = field.default;
       draft[field.rounding_key] = field.default_rounding;
@@ -7046,10 +7555,23 @@
       formulaState.history = data.history || [];
       formulaState.baseline = formulaComparable(formulaState.draft);
       renderFormulaEditor();
+      let message = `公式方案已保存为第 ${data.scheme.revision} 版，新生成的积分版本生效`;
+      if (data.version_upgraded) {
+        message = `公式方案已升级为第 ${data.scheme.revision} 版，新生成的积分版本生效`;
+      } else if (data.price_class_points_changed) {
+        const recalculated = data.recalculated_latest;
+        message =
+          `价类基础分已保存，覆盖当前第 ${data.scheme.revision} 版` +
+          (recalculated
+            ? `，已重算最新商品积分大版本 ${recalculated.version_key}`
+            : data.recalculate_error
+              ? `，但重算最新积分失败：${data.recalculate_error}`
+              : "（当前没有可重算的商品积分大版本）");
+      }
       toast(
-        `公式方案已保存为第 ${data.scheme.revision} 版，新生成的积分版本生效`,
-        "success",
-        4800
+        message,
+        data.recalculate_error ? "error" : "success",
+        data.recalculate_error ? 7200 : 5200
       );
     } catch (error) {
       toast(`保存公式方案失败：${error.message}`, "error", 6000);
@@ -7190,6 +7712,11 @@
     ) {
       return;
     }
+    pushNavHistory({
+      key: `points:${tab}`,
+      module: "points",
+      tab,
+    });
     if (pointsState.tab === "nurture") {
       pointsState.dirty = false;
     } else {
@@ -7197,6 +7724,7 @@
     }
     pointsState.tab = tab;
     renderPointsTabs();
+    renderNavTrail();
     if (!pointsState.activeVersionId) {
       return;
     }
@@ -7205,6 +7733,7 @@
     } else {
       await loadNurtureVersionData(pointsState.activeVersionId);
     }
+    renderNavTrail();
   }
 
   function guardPointsDirty(action) {
@@ -7299,6 +7828,11 @@
     if (state.module === "points" && state.initialized) {
       return;
     }
+    pushNavHistory({
+      key: "points:nurture",
+      module: "points",
+      tab: "nurture",
+    });
     state.module = "points";
     state.initialized = true;
     state.versions = [];
@@ -7347,6 +7881,7 @@
     renderPointsTabs();
     clearPointsView();
     await loadPointsVersions();
+    renderNavTrail();
   }
 
   function clearPointsView() {
@@ -9365,7 +9900,10 @@
 
   function updateIncentiveSummary() {
     const entries = incentiveState.entries || [];
-    const total = entries.length;
+    const nurtureItemCount = Number(
+      incentiveState.detail?.nurture_version?.item_count || 0
+    );
+    const total = nurtureItemCount > 0 ? nurtureItemCount : entries.length;
     const premium = entries.filter(
       (entry) =>
         entry.spread !== null &&
@@ -9379,7 +9917,7 @@
         label: "总商品数",
         value: total,
         tone: "",
-        hint: "当前激励期全部商品",
+        hint: "当前商品积分大版本全部商品",
       },
       {
         label: "溢价商品数",
@@ -10216,7 +10754,13 @@
       const tierCell = estimateEl("div", "estimate-tier-cell");
       tierCell.title = "点击查看该积分段汇总";
       tierCell.append(estimateEl("strong", "", tier.label));
-      tierCell.append(estimateEl("small", "", `${formatPoints(tierResult?.customer_count ?? 0)} 户`));
+      const tierCountEl = estimateEl(
+        "small",
+        "",
+        `${formatPoints(tierResult?.customer_count ?? 0)} 户`
+      );
+      tierCountEl.dataset.tierCount = String(tier.seq);
+      tierCell.append(tierCountEl);
       tierCell.addEventListener("click", () => { estimateState.activeTab = "tiers"; estimateState.expandedTiers.add(tier.seq); renderEstimateTab(); });
       tierTd.append(tierCell);
       row.append(tierTd);
@@ -10344,6 +10888,14 @@
 
   function updateEstimateMatrixComputed() {
     if (!estimateState.detail || !estimateState.result) return;
+    for (const tier of estimateState.detail.tiers || []) {
+      const countEl = els.estimateMatrixWrap.querySelector(
+        `[data-tier-count="${tier.seq}"]`
+      );
+      if (!countEl) continue;
+      const tierResult = estimateTierResult(tier.seq);
+      countEl.textContent = `${formatPoints(tierResult?.customer_count ?? 0)} 户`;
+    }
     const products = estimateOrderedProducts(false);
     const maxCaps = new Map();
     for (const product of products) maxCaps.set(Number(product.id), Math.max(1, ...(product.caps || []).map((v) => Number(v || 0))));
@@ -10969,6 +11521,7 @@
 
   async function activateEstimateModule() {
     if (state.module === "estimate" && state.initialized) return;
+    pushNavHistory({ key: "estimate", module: "estimate" });
     state.module = "estimate"; state.initialized = true; viewSeq += 1;
     closeDrawer(); closeConfirm(); closeDateModal(); closeMonthModal(); closeEstimatePresetModal(); hideEstimateTermBubble();
     estimateState.detail = null; estimateState.result = null; estimateState.dirty = false;
@@ -10979,6 +11532,7 @@
     els.versionMeta.textContent = "按激励商品优先级与积分段上限测算客户积分兑换与货源消耗";
     updateModuleUI();
     await loadEstimateContext();
+    renderNavTrail();
   }
 
   function bindEstimateEvents() {
@@ -11041,6 +11595,8 @@
 
   function bindEvents() {
     bindEstimateEvents();
+    els.sidebarToggle?.addEventListener("click", toggleSidebar);
+    els.navBack?.addEventListener("click", navigateBack);
     for (const button of els.moduleButtons) {
       button.addEventListener("click", () => {
         if (uploading || settingsState.saving) {
@@ -11726,8 +12282,11 @@
 
   async function init() {
     state.filters = defaultFilters();
+    initSidebar();
     bindEvents();
     await activateCenter();
+    navState.ready = true;
+    renderNavTrail();
   }
 
   init();
