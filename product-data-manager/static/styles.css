@@ -55,10 +55,13 @@ button {
 }
 
 .app {
+  --sidebar-w: 296px;
+  position: relative;
   display: grid;
-  grid-template-columns: 296px minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-w) minmax(0, 1fr);
   height: 100vh;
   overflow: hidden;
+  transition: grid-template-columns 0.24s ease;
 }
 
 /* ---------- sidebar ---------- */
@@ -71,6 +74,7 @@ button {
   background: var(--sidebar);
   color: #e6edf6;
   overflow: hidden;
+  transition: padding 0.24s ease, gap 0.24s ease;
 }
 
 .brand {
@@ -103,59 +107,55 @@ button {
 .brand-text strong {
   font-size: 15px;
   letter-spacing: 0.3px;
-}
-
-.brand-text span {
-  color: #98a2b3;
-  font-size: 11px;
-}
-
-.brand {
-  position: relative;
+  white-space: nowrap;
 }
 
 .sidebar-toggle {
+  position: absolute;
+  top: 50%;
+  left: calc(var(--sidebar-w) - 13px);
+  z-index: 30;
   display: grid;
   width: 26px;
-  height: 26px;
-  margin-left: auto;
+  height: 46px;
   padding: 0;
   place-items: center;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.05);
-  color: #cbd5e1;
-  transition: background 0.15s, color 0.15s;
+  border-radius: 999px;
+  background: var(--sidebar-soft);
+  color: #98a2b3;
+  transform: translateY(-50%);
+  transition: left 0.24s ease, background 0.15s, color 0.15s, border-color 0.15s;
 }
 
 .sidebar-toggle:hover {
-  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.25);
+  background: #253247;
   color: #fff;
 }
 
 .sidebar-toggle svg {
-  transition: transform 0.18s ease;
+  transition: transform 0.24s ease;
 }
 
 .app.is-sidebar-collapsed {
-  grid-template-columns: 76px minmax(0, 1fr);
+  --sidebar-w: 76px;
 }
 
 .app.is-sidebar-collapsed .sidebar {
   align-items: center;
-  gap: 12px;
-  padding: 16px 8px 12px;
+  gap: 18px;
+  padding: 22px 8px 16px;
 }
 
 .app.is-sidebar-collapsed .brand {
-  flex-direction: column;
-  gap: 8px;
+  justify-content: center;
   width: 100%;
   padding: 0;
 }
 
 .app.is-sidebar-collapsed .brand-text,
-.app.is-sidebar-collapsed .nav-group-title,
+.app.is-sidebar-collapsed .module-label,
 .app.is-sidebar-collapsed .upload-title,
 .app.is-sidebar-collapsed .upload-hint,
 .app.is-sidebar-collapsed .upload-note,
@@ -164,10 +164,14 @@ button {
   display: none;
 }
 
+.app.is-sidebar-collapsed .nav-group-title {
+  visibility: hidden;
+}
+
 .app.is-sidebar-collapsed .module-switch {
   align-items: center;
   width: 100%;
-  padding: 6px 4px;
+  padding: 8px 6px;
   overflow: visible;
 }
 
@@ -178,8 +182,9 @@ button {
 
 .app.is-sidebar-collapsed .module-btn {
   justify-content: center;
+  gap: 0;
   width: 42px;
-  height: 38px;
+  height: 31px;
   padding: 0;
 }
 
@@ -221,6 +226,7 @@ button {
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.03);
   overflow-y: auto;
+  transition: padding 0.24s ease;
 }
 
 .nav-group {
@@ -239,6 +245,7 @@ button {
   color: #667085;
   font-size: 10px;
   letter-spacing: 0.6px;
+  white-space: nowrap;
 }
 
 .module-btn {
@@ -255,7 +262,8 @@ button {
   color: #98a2b3;
   font-size: 12px;
   font-weight: 500;
-  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s, width 0.22s ease, height 0.22s ease, padding 0.22s ease;
 }
 
 .module-btn:hover {
@@ -286,7 +294,7 @@ button {
   background: rgba(255, 255, 255, 0.03);
   color: #d6e2f4;
   text-align: left;
-  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+  transition: border-color 0.15s, background 0.15s, transform 0.15s, width 0.22s ease, height 0.22s ease, padding 0.22s ease;
 }
 
 .upload-card svg {
@@ -519,7 +527,7 @@ button {
   background: rgba(255, 255, 255, 0.03);
   color: #b9c6da;
   font-size: 12px;
-  transition: background 0.15s, border-color 0.15s, color 0.15s;
+  transition: background 0.15s, border-color 0.15s, color 0.15s, width 0.22s ease, height 0.22s ease, padding 0.22s ease;
 }
 
 .side-settings:hover {
@@ -2197,7 +2205,7 @@ td.name-cell {
 
 @media (max-width: 1120px) {
   .app {
-    grid-template-columns: 250px minmax(0, 1fr);
+    --sidebar-w: 250px;
   }
 
   .settings-layout {
@@ -2205,13 +2213,9 @@ td.name-cell {
   }
 
   .module-btn {
-    gap: 0;
-    padding: 0 4px;
+    gap: 6px;
+    padding: 0 6px;
     font-size: 10.5px;
-  }
-
-  .module-btn svg {
-    display: none;
   }
 
   .summary-cards {
@@ -2232,6 +2236,10 @@ td.name-cell {
 
   .sidebar {
     height: auto;
+  }
+
+  .sidebar-toggle {
+    display: none;
   }
 
   .version-list {
