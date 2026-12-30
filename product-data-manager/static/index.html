@@ -763,6 +763,22 @@
     </div>
   </div>
 
+  <div id="pointRangeOverlay" class="modal-overlay hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="pointRangeDialogTitle">
+      <h2 id="pointRangeDialogTitle">保存积分区间方案</h2>
+      <p id="pointRangeDialogText"></p>
+      <label class="date-field" for="pointRangeDialogCycle">
+        <span>生效起始大版本</span>
+        <select id="pointRangeDialogCycle"></select>
+      </label>
+      <p id="pointRangeDialogHint" class="settings-hint"></p>
+      <div class="modal-actions">
+        <button id="pointRangeDialogCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="pointRangeDialogConfirm" class="btn btn-primary" type="button">确认保存</button>
+      </div>
+    </div>
+  </div>
+
   <div id="dateOverlay" class="modal-overlay hidden">
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dateTitle">
       <h2 id="dateTitle">选择库存版本日期</h2>

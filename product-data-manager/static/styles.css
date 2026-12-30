@@ -1773,7 +1773,8 @@ td.name-cell {
   margin-top: 0;
 }
 
-.settings-apply .date-field select {
+.settings-apply .date-field select,
+.modal .date-field select {
   height: 38px;
   padding: 0 10px;
   border: 1px solid var(--line);
@@ -1781,6 +1782,10 @@ td.name-cell {
   background: #fff;
   color: var(--ink);
   font-size: 13px;
+}
+
+.modal .date-field select {
+  width: 100%;
 }
 
 .settings-apply .settings-hint {

@@ -1851,6 +1851,13 @@
     pointRangeError: $("pointRangeError"),
     pointRangeStartCycle: $("pointRangeStartCycle"),
     pointRangeStartHint: $("pointRangeStartHint"),
+    pointRangeOverlay: $("pointRangeOverlay"),
+    pointRangeDialogTitle: $("pointRangeDialogTitle"),
+    pointRangeDialogText: $("pointRangeDialogText"),
+    pointRangeDialogCycle: $("pointRangeDialogCycle"),
+    pointRangeDialogHint: $("pointRangeDialogHint"),
+    pointRangeDialogCancel: $("pointRangeDialogCancel"),
+    pointRangeDialogConfirm: $("pointRangeDialogConfirm"),
     pointRangeHistory: $("pointRangeHistory"),
     pointRangeHistoryCount: $("pointRangeHistoryCount"),
     pointFormulaPane: $("pointFormulaPane"),
@@ -6434,6 +6441,79 @@
     renderPointRangeStartHint();
   }
 
+  function renderPointRangeDialogHint() {
+    const select = els.pointRangeDialogCycle;
+    const hint = els.pointRangeDialogHint;
+    if (!select || !hint) {
+      return;
+    }
+    const cycles = settingsState.monthCycles || [];
+    if (!cycles.length) {
+      hint.textContent =
+        "尚未创建月度大版本；保存后不会绑定，请先在版本中心创建月度大版本。";
+      return;
+    }
+    if (!select.value) {
+      hint.textContent =
+        "不指定生效大版本：仅保存方案，积分测算继续使用原方案。";
+      return;
+    }
+    const index = cycles.findIndex(
+      (cycle) => String(cycle.id) === String(select.value)
+    );
+    const selected = cycles[index];
+    hint.textContent =
+      `从「${selected.label}」起及之后共 ${cycles.length - index} 个月度大版本将使用该方案，` +
+      "此前版本保持不变；积分测算同步使用新方案。";
+  }
+
+  function fillPointRangeDialogCycles() {
+    const select = els.pointRangeDialogCycle;
+    if (!select) {
+      return;
+    }
+    const cycles = settingsState.monthCycles || [];
+    select.replaceChildren();
+    select.append(new Option("仅保存方案，不指定生效大版本", ""));
+    for (const cycle of cycles) {
+      const currentPlan = cycle.point_range_plan_date
+        ? ` · 当前 ${cycle.point_range_plan_date}`
+        : "";
+      select.append(
+        new Option(
+          `${cycle.label}（${cycle.period_start} ~ ${cycle.period_end}）${currentPlan}`,
+          String(cycle.id)
+        )
+      );
+    }
+    const preferred = String(
+      settingsState.startCycleId || defaultPointRangeStartCycle()
+    );
+    if (
+      preferred &&
+      cycles.some((cycle) => String(cycle.id) === preferred)
+    ) {
+      select.value = preferred;
+    } else {
+      select.value = "";
+    }
+    renderPointRangeDialogHint();
+  }
+
+  function closePointRangeDialog() {
+    els.pointRangeOverlay.classList.add("hidden");
+  }
+
+  function confirmPointRangeDialog() {
+    settingsState.startCycleId = els.pointRangeDialogCycle.value;
+    if (els.pointRangeStartCycle) {
+      els.pointRangeStartCycle.value = settingsState.startCycleId;
+      renderPointRangeStartHint();
+    }
+    closePointRangeDialog();
+    savePointRanges();
+  }
+
   function renderPointRangeMeta() {
     const current = settingsState.current;
     if (!current) {
@@ -7133,16 +7213,13 @@
 
     const current = settingsState.current;
     const existsToday = current.plan_date === settingsState.today;
-    const startCycle = (settingsState.monthCycles || []).find(
-      (cycle) => String(cycle.id) === String(settingsState.startCycleId)
-    );
     const parts = [
       `方案日期：${settingsState.today}（今天）`,
       `区间数量：${settingsState.draft.length} 段`,
       `当前方案：${current.plan_date}`,
       dirty
         ? describeBoundaryChanges(current.boundaries, settingsState.draft)
-        : "区间未变化，仅将当前方案应用到所选月度大版本",
+        : "区间未变化，仅将当前方案进行应用",
       ...(dirty
         ? [
             existsToday
@@ -7150,18 +7227,16 @@
               : "本次将创建今天的新方案版本",
           ]
         : []),
-      startCycle
-        ? `生效范围：从「${startCycle.label}」起及之后所有月度大版本`
-        : "生效范围：不指定生效大版本",
     ];
 
-    openConfirm({
-      title: dirty ? "保存积分区间方案" : "应用积分区间方案",
-      text: `${parts.join("；")}。`,
-      confirmLabel: dirty ? "确认保存" : "确认应用",
-      danger: false,
-      action: savePointRanges,
-    });
+    els.pointRangeDialogTitle.textContent = dirty
+      ? "保存积分区间方案"
+      : "应用积分区间方案";
+    els.pointRangeDialogText.textContent = `${parts.join("；")}。`;
+    els.pointRangeDialogConfirm.textContent = dirty ? "确认保存" : "确认应用";
+    fillPointRangeDialogCycles();
+    els.pointRangeOverlay.classList.remove("hidden");
+    els.pointRangeDialogCycle.focus();
   }
 
   async function savePointRanges() {
@@ -13516,6 +13591,31 @@
         updatePointRangeState();
       });
     }
+    if (els.pointRangeDialogCycle) {
+      els.pointRangeDialogCycle.addEventListener(
+        "change",
+        renderPointRangeDialogHint
+      );
+    }
+    if (els.pointRangeDialogCancel) {
+      els.pointRangeDialogCancel.addEventListener(
+        "click",
+        closePointRangeDialog
+      );
+    }
+    if (els.pointRangeOverlay) {
+      els.pointRangeOverlay.addEventListener("click", (event) => {
+        if (event.target === els.pointRangeOverlay) {
+          closePointRangeDialog();
+        }
+      });
+    }
+    if (els.pointRangeDialogConfirm) {
+      els.pointRangeDialogConfirm.addEventListener(
+        "click",
+        confirmPointRangeDialog
+      );
+    }
     els.pointRangeNewValue.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         event.preventDefault();
@@ -13877,6 +13977,11 @@
         !els.estimatePresetOverlay.classList.contains("hidden")
       ) {
         closeEstimatePresetModal();
+      } else if (
+        els.pointRangeOverlay &&
+        !els.pointRangeOverlay.classList.contains("hidden")
+      ) {
+        closePointRangeDialog();
       } else if (!els.confirmOverlay.classList.contains("hidden")) {
         closeConfirm();
       } else if (!els.drawerOverlay.classList.contains("hidden")) {
