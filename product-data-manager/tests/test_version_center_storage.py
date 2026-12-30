@@ -14,6 +14,7 @@ from core.product_point_storage import ProductPointStorage
 from core.storage import Storage
 from core.version_center_storage import (
     CycleNotEmptyError,
+    VersionCenterError,
     VersionCenterStorage,
     VersionDependencyError,
 )
@@ -200,6 +201,49 @@ class VersionCenterStorageTest(unittest.TestCase):
                 period_start="2026-12-20",
                 period_end="2027-01-20",
             )
+
+    def test_bind_point_range_from_month_and_later_months(self) -> None:
+        dec = self.month_cycle()
+        jan = self.store.create_cycle("month", period_start="2027-01-01")
+        feb = self.store.create_cycle("month", period_start="2027-02-01")
+        week = self.week_cycle(int(dec["id"]))
+        ranges = PointRangeStorage(self.db_path)
+        old_default = ranges.list_versions()[0]
+        new_version = ranges.save_version([0, 50, 500], plan_date="2026-12-30")
+
+        self.assertEqual(
+            self.store.get_cycle(int(dec["id"]))["point_range_version_id"],
+            old_default["id"],
+        )
+        result = self.store.bind_point_range_from_cycle(
+            int(jan["id"]), int(new_version["id"])
+        )
+        self.assertEqual(result["updated_count"], 2)
+        self.assertEqual(
+            [int(item["id"]) for item in result["updated_cycles"]],
+            [int(jan["id"]), int(feb["id"])],
+        )
+        self.assertEqual(
+            self.store.get_cycle(int(dec["id"]))["point_range_version_id"],
+            old_default["id"],
+        )
+        self.assertEqual(
+            self.store.get_cycle(int(jan["id"]))["point_range_version_id"],
+            new_version["id"],
+        )
+        self.assertEqual(
+            self.store.get_cycle(int(feb["id"]))["point_range_version_id"],
+            new_version["id"],
+        )
+        effective = self.store.overview(int(jan["id"]))["point_range"]
+        self.assertEqual(effective["version_key"], "2026-12-30")
+
+        with self.assertRaises(VersionCenterError):
+            self.store.bind_point_range_from_cycle(
+                int(week["id"]), int(new_version["id"])
+            )
+        with self.assertRaises(VersionCenterError):
+            self.store.bind_point_range_from_cycle(int(feb["id"]), 99999)
 
     def test_inventory_requires_product(self) -> None:
         month = self.month_cycle()

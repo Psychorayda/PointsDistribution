@@ -704,6 +704,58 @@ class VersionCenterStorage:
             )
         return self.get_cycle(cycle_id)
 
+    def bind_point_range_from_cycle(
+        self, cycle_id: int, point_range_version_id: int | None
+    ) -> dict[str, Any]:
+        """从指定月度大版本开始，将该月及之后所有月度大版本绑定到积分区间方案。"""
+        cycle = self.get_cycle(cycle_id)
+        if cycle["level"] != "month":
+            raise VersionCenterError("积分区间生效起点必须是月度大版本")
+        with self._connection() as connection:
+            if point_range_version_id is not None:
+                if not self._table_exists(connection, "point_range_versions"):
+                    raise VersionCenterError("尚未配置积分区间方案")
+                exists = connection.execute(
+                    "SELECT 1 FROM point_range_versions WHERE id = ?",
+                    (int(point_range_version_id),),
+                ).fetchone()
+                if exists is None:
+                    raise VersionCenterError("积分区间方案不存在")
+            cursor = connection.execute(
+                """
+                UPDATE version_cycles
+                SET point_range_version_id = ?, updated_at = ?
+                WHERE level = 'month'
+                  AND (period_start > ? OR (period_start = ? AND id >= ?))
+                """,
+                (
+                    point_range_version_id,
+                    _now(),
+                    cycle["period_start"],
+                    cycle["period_start"],
+                    int(cycle["id"]),
+                ),
+            )
+            updated_count = int(cursor.rowcount)
+            rows = connection.execute(
+                """
+                SELECT * FROM version_cycles
+                WHERE level = 'month'
+                  AND (period_start > ? OR (period_start = ? AND id >= ?))
+                ORDER BY period_start ASC, id ASC
+                """,
+                (
+                    cycle["period_start"],
+                    cycle["period_start"],
+                    int(cycle["id"]),
+                ),
+            ).fetchall()
+        return {
+            "start_cycle": cycle,
+            "updated_cycles": [dict(row) for row in rows],
+            "updated_count": updated_count,
+        }
+
     def delete_cycle(self, cycle_id: int) -> None:
         cycle = self.get_cycle(cycle_id)
         details: list[dict[str, Any]] = []

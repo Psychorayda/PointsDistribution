@@ -1761,6 +1761,32 @@ td.name-cell {
   font-weight: 600;
 }
 
+.settings-apply {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.settings-apply .date-field {
+  min-width: 320px;
+  margin-top: 0;
+}
+
+.settings-apply .date-field select {
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.settings-apply .settings-hint {
+  padding-bottom: 10px;
+}
+
 .settings-table-wrap {
   overflow: auto;
   border: 1px solid var(--line);

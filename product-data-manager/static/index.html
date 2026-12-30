@@ -601,7 +601,7 @@
             <header class="settings-head">
               <div>
                 <h2>积分区间</h2>
-                <p>按当前可用积分划分客户积分区间。本期仅保存配置，不影响客户积分列表与导出。</p>
+                <p>按当前可用积分划分客户积分区间。保存时可选择生效起始月度大版本，该版本及之后使用新方案，积分测算同步生效。</p>
               </div>
               <div class="settings-actions">
                 <button id="pointRangeReset" class="btn btn-ghost" type="button" disabled>重置</button>
@@ -612,6 +612,14 @@
             <div class="settings-meta">
               <span id="pointRangeCurrent">当前方案：—</span>
               <span id="pointRangeStatus" class="settings-status"></span>
+            </div>
+
+            <div class="settings-apply">
+              <label class="date-field" for="pointRangeStartCycle">
+                <span>生效起始大版本</span>
+                <select id="pointRangeStartCycle"></select>
+              </label>
+              <span id="pointRangeStartHint" class="settings-hint">保存后从所选月度大版本起生效。</span>
             </div>
 
             <div class="settings-table-wrap">

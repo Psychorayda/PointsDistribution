@@ -198,6 +198,7 @@ class PointRangePayload(BaseModel):
     boundaries: list[int]
     base_version_id: int | None = None
     base_revision: int | None = None
+    start_cycle_id: int | None = None
 
 
 class PointFormulaPayload(BaseModel):
@@ -2133,6 +2134,39 @@ def get_point_ranges() -> dict:
     today = date.today().isoformat()
     current = point_range_store.get_current(today)
     versions = point_range_store.list_versions()
+    version_dates = {
+        int(version["id"]): version["plan_date"] for version in versions
+    }
+    months = sorted(
+        version_center_store.list_cycles("month"),
+        key=lambda item: (item["period_start"], int(item["id"])),
+    )
+    for version in versions:
+        version["applied_cycles"] = [
+            {
+                "id": int(month["id"]),
+                "label": month["label"],
+                "period_start": month["period_start"],
+                "period_end": month["period_end"],
+            }
+            for month in months
+            if month.get("point_range_version_id") == version["id"]
+        ]
+    month_cycles = [
+        {
+            "id": int(month["id"]),
+            "label": month["label"],
+            "period_start": month["period_start"],
+            "period_end": month["period_end"],
+            "point_range_version_id": month.get("point_range_version_id"),
+            "point_range_plan_date": version_dates.get(
+                int(month["point_range_version_id"])
+            )
+            if month.get("point_range_version_id")
+            else None,
+        }
+        for month in months
+    ]
     return {
         "today": today,
         "default_plan_date": DEFAULT_PLAN_DATE,
@@ -2141,6 +2175,7 @@ def get_point_ranges() -> dict:
         "versions": [
             _point_range_payload(version, today) for version in versions
         ],
+        "month_cycles": month_cycles,
     }
 
 
@@ -2156,16 +2191,35 @@ def get_point_range_version(version_id: int) -> dict:
 @app.post("/api/settings/point-ranges/versions")
 def save_point_range_version(payload: PointRangePayload) -> dict:
     try:
-        version = point_range_store.save_version(
-            payload.boundaries,
-            base_version_id=payload.base_version_id,
-            base_revision=payload.base_revision,
-        )
+        if payload.start_cycle_id is not None:
+            cycle = version_center_store.get_cycle(payload.start_cycle_id)
+            if cycle["level"] != "month":
+                raise VersionCenterError("积分区间生效起点必须是月度大版本")
+        try:
+            version = point_range_store.save_version(
+                payload.boundaries,
+                base_version_id=payload.base_version_id,
+                base_revision=payload.base_revision,
+            )
+        except PointRangeUnchangedError:
+            if payload.start_cycle_id is None:
+                raise
+            version = point_range_store.get_current(date.today().isoformat())
+            if version is None:
+                raise
+        if payload.start_cycle_id is not None:
+            version_center_store.bind_point_range_from_cycle(
+                payload.start_cycle_id, int(version["id"])
+            )
     except PointRangeUnchangedError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except PointRangeConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except PointRangeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except VersionCenterError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return _point_range_payload(version, date.today().isoformat())
 
