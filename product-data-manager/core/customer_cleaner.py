@@ -25,7 +25,9 @@ CUSTOMER_FIELDS: tuple[str, ...] = (
     "即将过期积分",
 )
 
-CUSTOMER_CODE_PATTERN = re.compile(r"^\d{12}$")
+# 兼容两代客户编码：旧导出为 12 位数字（如 341602120024，与许可证号同形），
+# 2026-12 起的新导出为 13 位数字（如 0613416052097，与客户档案客户编码同形）。
+CUSTOMER_CODE_PATTERN = re.compile(r"^\d{12,13}$")
 CN_DIGITS = {
     "一": 1,
     "二": 2,

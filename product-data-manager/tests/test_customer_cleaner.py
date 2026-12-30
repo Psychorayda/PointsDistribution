@@ -27,7 +27,7 @@ def make_customer_file(rows: list[list], headers: list[str] | None = None) -> Pa
 
 
 def valid_customer_row(
-    code: str = "341602120024",
+    code: str = "0613416052097",
     name: str = "测试客户甲",
     district: str = "谯城分局(营销部)",
     market: str = "谯城客户服务部",
@@ -79,7 +79,7 @@ class CustomerCleanTests(unittest.TestCase):
         path = make_customer_file(
             [
                 valid_customer_row(),
-                valid_customer_row(code="341602120025", name="测试客户乙"),
+                valid_customer_row(code="0613416052098", name="测试客户乙"),
             ]
         )
         result = clean_customer_file(path)
@@ -88,6 +88,17 @@ class CustomerCleanTests(unittest.TestCase):
         self.assertEqual(result.rows[0].tier_value, 30)
         self.assertEqual(result.rows[0].available_points, 6665)
         self.assertEqual(result.district_count, 1)
+
+    def test_legacy_12_digit_code_still_accepted(self) -> None:
+        path = make_customer_file([valid_customer_row(code="341602120024")])
+        result = clean_customer_file(path)
+        self.assertEqual(result.pending_rows, 0)
+
+    def test_code_length_must_be_12_or_13(self) -> None:
+        for code in ("34160212002", "06134160520971"):
+            path = make_customer_file([valid_customer_row(code=code)])
+            result = clean_customer_file(path)
+            self.assertIn("客户编码格式错误", result.rows[0].anomaly_reasons)
 
     def test_blank_rows_skipped(self) -> None:
         path = make_customer_file(
