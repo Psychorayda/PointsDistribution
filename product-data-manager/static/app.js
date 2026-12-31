@@ -234,11 +234,11 @@
       reviewEndpoint: (recordId) => `/api/products/${recordId}/review`,
       exportEndpoint: (versionId) =>
         `/api/versions/${versionId}/export`,
-      searchPlaceholder: "搜索编码、名称、品牌或条码",
+      searchPlaceholder: "搜索编码、内码、名称、品牌或条码",
       uploadTitle: "上传商品数据",
       uploadHint: "点击选择或拖入 .xlsx 文件",
       emptyText: "请先上传一个商品管理导出文件",
-      minWidth: 1280,
+      minWidth: 1380,
       defaultSort: { field: "row_no", order: "asc" },
       batchReviewEndpoint: (versionId) =>
         `/api/versions/${versionId}/products/batch-review`,
@@ -287,6 +287,13 @@
           label: "卷烟编码",
           sort: "code",
           className: "col-code mono",
+          format: formatText,
+        },
+        {
+          key: "inner_code",
+          label: "商品内码",
+          sort: "inner_code",
+          className: "col-inner-code mono",
           format: formatText,
         },
         {
@@ -1480,6 +1487,7 @@
       endpoint: (versionId) => `/api/versions/${versionId}/products/add`,
       fields: [
         { key: "code", label: "卷烟编码", required: true },
+        { key: "inner_code", label: "商品内码" },
         { key: "name", label: "卷烟名称", required: true },
         { key: "manufacturer", label: "厂家简称" },
         { key: "brand", label: "品牌名称" },
@@ -2090,6 +2098,20 @@
     estimateExportList: $("estimateExportList"),
     estimateExportCancel: $("estimateExportCancel"),
     estimateExportConfirm: $("estimateExportConfirm"),
+    estimateStandardExportSection: $("estimateStandardExportSection"),
+    estimateTemplateExportSection: $("estimateTemplateExportSection"),
+    estimateTemplateSummary: $("estimateTemplateSummary"),
+    estimateTemplateWarning: $("estimateTemplateWarning"),
+    pointsExportOverlay: $("pointsExportOverlay"),
+    pointsTemplateExportSection: $("pointsTemplateExportSection"),
+    pointsExportCardCode: $("pointsExportCardCode"),
+    pointsExportCardName: $("pointsExportCardName"),
+    pointsTemplateSummary: $("pointsTemplateSummary"),
+    pointsTemplateWarning: $("pointsTemplateWarning"),
+    pointsExportCancel: $("pointsExportCancel"),
+    pointsExportConfirm: $("pointsExportConfirm"),
+    importInnerCodesBtn: $("importInnerCodesBtn"),
+    importInnerCodesInput: $("importInnerCodesInput"),
     estimatePanels: Array.from(document.querySelectorAll("[data-estimate-panel]")),
     estimatePanelToggles: Array.from(document.querySelectorAll("[data-estimate-collapse]")),
     classStatusOverlay: $("classStatusOverlay"),
@@ -4307,6 +4329,7 @@
     els.prevPage.disabled = true;
     els.nextPage.disabled = true;
     els.addRecordBtn.disabled = true;
+    els.importInnerCodesBtn?.classList.add("hidden");
     setControlsEnabled(false);
     setTableEmpty(true, "还没有数据版本", config().emptyText);
   }
@@ -4362,6 +4385,7 @@
     renderVersions();
     setControlsEnabled(true);
     els.addRecordBtn.disabled = !ADD_RECORD_CONFIGS[state.module];
+    els.importInnerCodesBtn?.classList.toggle("hidden", state.module !== "product");
     await reloadCurrent();
   }
 
@@ -5795,6 +5819,51 @@
     return box;
   }
 
+  function buildInnerCodeEditor(item) {
+    const box = document.createElement("div");
+    box.className = "drawer-box drawer-price-editor";
+    const title = document.createElement("h3");
+    title.textContent = "维护商品内码";
+    const grid = document.createElement("div");
+    grid.className = "drawer-price-grid";
+    const label = document.createElement("label");
+    const span = document.createElement("span");
+    span.textContent = "商品内码";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.value = item.inner_code || "";
+    input.placeholder = "输入商品内码（留空将标记为异常）";
+    label.append(span, input);
+    grid.append(label);
+    const error = document.createElement("div");
+    error.className = "settings-error hidden";
+    const save = document.createElement("button");
+    save.type = "button";
+    save.className = "btn btn-primary";
+    save.textContent = "保存内码";
+    save.addEventListener("click", async () => {
+      error.classList.add("hidden");
+      setLoading(true);
+      try {
+        await api(`/api/products/${item.id}/inner-code`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ inner_code: input.value.trim() }),
+        });
+        toast("商品内码已保存并同步映射表", "success");
+        closeDrawer();
+        await refreshAfterReview();
+      } catch (err) {
+        error.textContent = err.message;
+        error.classList.remove("hidden");
+      } finally {
+        setLoading(false);
+      }
+    });
+    box.append(title, grid, error, save);
+    return box;
+  }
+
   function openDrawer(item) {
     els.drawerTitle.textContent = config().titleOf(item);
     els.drawerSubtitle.textContent = config().subtitleOf(item);
@@ -5900,6 +5969,9 @@
     }
 
     els.drawerBody.append(grid);
+    if (state.module === "product" && Number(item.id) > 0) {
+      els.drawerBody.append(buildInnerCodeEditor(item));
+    }
     if (state.module === "price" && Number(item.id) > 0) {
       els.drawerBody.append(buildPriceEditor(item));
     }
@@ -13155,11 +13227,48 @@
     });
   }
 
+  function renderMissingInnerCodeWarning(container, items) {
+    if (!container) return;
+    container.replaceChildren();
+    if (!items || !items.length) {
+      container.classList.add("hidden");
+      return;
+    }
+    const heading = document.createElement("strong");
+    heading.textContent = `提醒：有 ${items.length} 个商品缺失商品内码，确认导出后对应内码单元格将留空`;
+    const list = document.createElement("ul");
+    const limit = 20;
+    for (const item of items.slice(0, limit)) {
+      const li = document.createElement("li");
+      li.textContent = `${item.name || "未命名商品"}${item.code ? `（编码：${item.code}）` : ""}`;
+      list.append(li);
+    }
+    if (items.length > limit) {
+      const more = document.createElement("li");
+      more.textContent = `…其余 ${items.length - limit} 个未展开`;
+      list.append(more);
+    }
+    container.append(heading, list);
+    container.classList.remove("hidden");
+  }
+
+  function currentEstimateExportMode() {
+    const checked = document.querySelector("input[name='estimateExportMode']:checked");
+    return checked ? checked.value : "standard";
+  }
+
   function closeEstimateExportModal() {
     els.estimateExportOverlay?.classList.add("hidden");
   }
 
   function syncEstimateExportAllCheckbox() {
+    const mode = currentEstimateExportMode();
+    if (mode === "consume_template") {
+      if (els.estimateExportConfirm) {
+        els.estimateExportConfirm.disabled = false;
+      }
+      return;
+    }
     const boxes = Array.from(els.estimateExportList?.querySelectorAll("input[data-export-sheet]") || []);
     if (els.estimateExportAll) {
       els.estimateExportAll.checked = boxes.length > 0 && boxes.every((box) => box.checked);
@@ -13169,8 +13278,37 @@
     }
   }
 
+  async function loadEstimateTemplatePreview() {
+    const detail = estimateState.detail;
+    if (!detail || !els.estimateTemplateSummary) return;
+    els.estimateTemplateSummary.textContent = "正在加载消费活动模板预览…";
+    renderMissingInnerCodeWarning(els.estimateTemplateWarning, []);
+    try {
+      const preview = await api(`/api/point-estimate/scenarios/${detail.id}/export-template-preview`);
+      const tierLabels = (preview.tiers || []).map((t) => t.label).join("、");
+      els.estimateTemplateSummary.textContent =
+        `将导出已启用商品 ${preview.enabled_product_count} 个 × 积分区间 ${(preview.tiers || []).length} 段（共 ${preview.enabled_product_count * (preview.tiers || []).length} 行）：${tierLabels || "暂无区间"}。`;
+      renderMissingInnerCodeWarning(els.estimateTemplateWarning, preview.missing_inner_code_items || []);
+    } catch (error) {
+      els.estimateTemplateSummary.textContent = `预览加载失败：${error.message}`;
+    }
+  }
+
+  function syncEstimateExportModeUI() {
+    const mode = currentEstimateExportMode();
+    const isTemplate = mode === "consume_template";
+    els.estimateStandardExportSection?.classList.toggle("hidden", isTemplate);
+    els.estimateTemplateExportSection?.classList.toggle("hidden", !isTemplate);
+    syncEstimateExportAllCheckbox();
+    if (isTemplate) {
+      loadEstimateTemplatePreview();
+    }
+  }
+
   function openEstimateExportModal() {
     if (!estimateState.detail || !els.estimateExportOverlay || !els.estimateExportList) return;
+    const defaultRadio = document.querySelector("input[name='estimateExportMode'][value='standard']");
+    if (defaultRadio) defaultRadio.checked = true;
     els.estimateExportList.replaceChildren();
     for (const sheet of ESTIMATE_EXPORT_SHEETS) {
       const label = estimateEl("label", "estimate-export-option");
@@ -13185,13 +13323,24 @@
       label.append(input, body);
       els.estimateExportList.append(label);
     }
-    syncEstimateExportAllCheckbox();
+    syncEstimateExportModeUI();
     els.estimateExportOverlay.classList.remove("hidden");
   }
 
   async function confirmEstimateExport() {
     const detail = estimateState.detail;
     if (!detail) return;
+    const mode = currentEstimateExportMode();
+    if (mode === "consume_template") {
+      closeEstimateExportModal();
+      if (estimateState.dirty) {
+        const saved = await saveEstimate({ silent: true });
+        if (!saved) return;
+      }
+      window.location.href = `/api/point-estimate/scenarios/${detail.id}/export?mode=consume_template`;
+      toast("正在按「消费活动-导入模板」生成 Excel…", "success", 3400);
+      return;
+    }
     const boxes = Array.from(els.estimateExportList?.querySelectorAll("input[data-export-sheet]") || []);
     const selected = boxes.filter((box) => box.checked).map((box) => box.value);
     if (!selected.length) {
@@ -13211,6 +13360,83 @@
   async function exportEstimateScenario() {
     if (!estimateState.detail) return;
     openEstimateExportModal();
+  }
+
+  function currentPointsExportMode() {
+    const checked = document.querySelector("input[name='pointsExportMode']:checked");
+    return checked ? checked.value : "browse";
+  }
+
+  function closePointsExportModal() {
+    els.pointsExportOverlay?.classList.add("hidden");
+  }
+
+  async function loadPointsTemplatePreview() {
+    if (!pointsState.activeVersionId || !els.pointsTemplateSummary) return;
+    els.pointsTemplateSummary.textContent = "正在加载模板预览…";
+    renderMissingInnerCodeWarning(els.pointsTemplateWarning, []);
+    const params = new URLSearchParams();
+    if (
+      (pointsState.mode === "history" || pointsState.viewingSmallVersion) &&
+      pointsState.currentSmallVersion
+    ) {
+      params.set("small_version_id", String(pointsState.currentSmallVersion.id));
+    }
+    const qs = params.toString();
+    try {
+      const preview = await api(
+        `/api/product-points/versions/${pointsState.activeVersionId}/export-preview${qs ? `?${qs}` : ""}`
+      );
+      if (els.pointsExportCardCode && !els.pointsExportCardCode.value.trim()) {
+        els.pointsExportCardCode.value = preview.default_card_code || "AHJFK3416";
+      }
+      if (els.pointsExportCardName && !els.pointsExportCardName.value.trim()) {
+        els.pointsExportCardName.value = preview.default_card_name || "徽韵香积分卡";
+      }
+      els.pointsTemplateSummary.textContent =
+        `将导出已启用且本期积分 > 0 的商品共 ${preview.eligible_count} 条。`;
+      renderMissingInnerCodeWarning(els.pointsTemplateWarning, preview.missing_inner_code_items || []);
+    } catch (error) {
+      els.pointsTemplateSummary.textContent = `预览加载失败：${error.message}`;
+    }
+  }
+
+  function syncPointsExportModeUI() {
+    const isTemplate = currentPointsExportMode() === "template";
+    els.pointsTemplateExportSection?.classList.toggle("hidden", !isTemplate);
+    if (isTemplate) {
+      loadPointsTemplatePreview();
+    }
+  }
+
+  function openPointsExportModal() {
+    if (!pointsState.activeVersionId || !els.pointsExportOverlay) return;
+    const defaultRadio = document.querySelector("input[name='pointsExportMode'][value='browse']");
+    if (defaultRadio) defaultRadio.checked = true;
+    if (els.pointsExportCardCode) els.pointsExportCardCode.value = "AHJFK3416";
+    if (els.pointsExportCardName) els.pointsExportCardName.value = "徽韵香积分卡";
+    syncPointsExportModeUI();
+    els.pointsExportOverlay.classList.remove("hidden");
+  }
+
+  function confirmPointsExport() {
+    const baseUrl = pointsExportUrl();
+    if (!baseUrl) return;
+    const mode = currentPointsExportMode();
+    closePointsExportModal();
+    if (mode === "template") {
+      const sep = baseUrl.includes("?") ? "&" : "?";
+      const params = new URLSearchParams({
+        mode: "template",
+        card_code: (els.pointsExportCardCode?.value || "").trim() || "AHJFK3416",
+        card_name: (els.pointsExportCardName?.value || "").trim() || "徽韵香积分卡",
+      });
+      window.location.href = `${baseUrl}${sep}${params.toString()}`;
+      toast("正在按「积分产生活动-导入模板」生成 Excel…", "success", 3400);
+      return;
+    }
+    window.location.href = baseUrl;
+    toast("正在生成 Excel 文件…", "success", 2600);
   }
 
   function undoEstimate() {
@@ -13695,6 +13921,50 @@
     els.estimateExportCancel?.addEventListener("click", closeEstimateExportModal);
     els.estimateExportConfirm?.addEventListener("click", confirmEstimateExport);
     els.estimateExportOverlay?.addEventListener("click", (e) => { if (e.target === els.estimateExportOverlay) closeEstimateExportModal(); });
+    document.querySelectorAll("input[name='estimateExportMode']").forEach((radio) => {
+      radio.addEventListener("change", syncEstimateExportModeUI);
+    });
+    document.querySelectorAll("input[name='pointsExportMode']").forEach((radio) => {
+      radio.addEventListener("change", syncPointsExportModeUI);
+    });
+    els.pointsExportCancel?.addEventListener("click", closePointsExportModal);
+    els.pointsExportConfirm?.addEventListener("click", confirmPointsExport);
+    els.pointsExportOverlay?.addEventListener("click", (e) => { if (e.target === els.pointsExportOverlay) closePointsExportModal(); });
+    els.importInnerCodesBtn?.addEventListener("click", () => {
+      if (!els.importInnerCodesInput) return;
+      els.importInnerCodesInput.value = "";
+      els.importInnerCodesInput.click();
+    });
+    els.importInnerCodesInput?.addEventListener("change", async (event) => {
+      const file = event.target?.files?.[0];
+      if (!file) return;
+      const form = new FormData();
+      form.append("file", file);
+      if (state.activeVersionId) {
+        form.append("version_id", String(state.activeVersionId));
+      }
+      setLoading(true);
+      try {
+        const res = await fetch("/api/products/import-inner-codes", {
+          method: "POST",
+          body: form,
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new Error(data.detail || `导入失败（${res.status}）`);
+        }
+        toast(
+          `内码导入成功：更新映射 ${data.mapping_updated} 条，回填商品 ${data.products_backfilled} 条，消警 ${data.anomalies_cleared} 条`,
+          "success",
+          4200
+        );
+        await refreshAfterReview();
+      } catch (err) {
+        toast(err.message, "error", 6000);
+      } finally {
+        setLoading(false);
+      }
+    });
     els.estimateExportList?.addEventListener("change", syncEstimateExportAllCheckbox);
     els.estimateExportAll?.addEventListener("change", () => {
       const checked = Boolean(els.estimateExportAll.checked);
@@ -13896,15 +14166,16 @@
 
     els.exportBtn.addEventListener("click", () => {
       if (state.module === "points") {
-        const url =
-          pointsState.tab === "incentive"
-            ? incentiveExportUrl()
-            : pointsExportUrl();
-        if (!url) {
+        if (pointsState.tab === "incentive") {
+          const url = incentiveExportUrl();
+          if (!url) {
+            return;
+          }
+          window.location.href = url;
+          toast("正在生成 Excel 文件…", "success", 2600);
           return;
         }
-        window.location.href = url;
-        toast("正在生成 Excel 文件…", "success", 2600);
+        openPointsExportModal();
         return;
       }
       if (!state.activeVersionId) {

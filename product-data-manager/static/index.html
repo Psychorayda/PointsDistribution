@@ -220,6 +220,8 @@
           <span class="unit-switch-hint">1 箱 = 250 条</span>
         </div>
         <button id="resetFilters" class="btn btn-ghost" type="button">重置筛选与排序</button>
+        <button id="importInnerCodesBtn" class="btn btn-ghost hidden" type="button">导入内码</button>
+        <input id="importInnerCodesInput" type="file" accept=".xlsx" class="hidden" aria-hidden="true">
         <button id="addRecordBtn" class="btn btn-primary" type="button" disabled>新增数据</button>
       </section>
 
@@ -969,16 +971,78 @@
 
   <div id="estimateExportOverlay" class="modal-overlay hidden">
     <div class="modal estimate-export-modal" role="dialog" aria-modal="true" aria-labelledby="estimateExportTitle">
-      <h2 id="estimateExportTitle">选择导出 Excel 面板</h2>
-      <p>勾选需要导出的积分测算面板（可单选或多选），未勾选“客户明细”时生成速度更快。</p>
-      <label class="estimate-column-check-all" for="estimateExportAll">
-        <input id="estimateExportAll" type="checkbox">
-        <span>全选 / 取消全选</span>
-      </label>
-      <div id="estimateExportList" class="estimate-column-list"></div>
+      <h2 id="estimateExportTitle">导出积分测算 Excel</h2>
+      <div class="export-mode-group" role="radiogroup" aria-label="选择导出格式">
+        <label class="export-mode-option">
+          <input type="radio" name="estimateExportMode" value="standard" checked>
+          <span>
+            <strong>原格式导出（按面板勾选）</strong>
+            <small>导出当前测算说明、矩阵、商品/积分段汇总及客户明细等</small>
+          </span>
+        </label>
+        <label class="export-mode-option">
+          <input type="radio" name="estimateExportMode" value="consume_template">
+          <span>
+            <strong>按“消费活动-导入模板”导出</strong>
+            <small>严格保持模板双工作表格式，动态按当前周度积分区间展开，无“不限量”</small>
+          </span>
+        </label>
+      </div>
+      <div id="estimateStandardExportSection">
+        <p>勾选需要导出的积分测算面板（可单选或多选），未勾选“客户明细”时生成速度更快。</p>
+        <label class="estimate-column-check-all" for="estimateExportAll">
+          <input id="estimateExportAll" type="checkbox">
+          <span>全选 / 取消全选</span>
+        </label>
+        <div id="estimateExportList" class="estimate-column-list"></div>
+      </div>
+      <div id="estimateTemplateExportSection" class="export-template-preview hidden">
+        <div id="estimateTemplateSummary" class="export-template-summary">正在加载预览…</div>
+        <div id="estimateTemplateWarning" class="export-inner-code-warning hidden"></div>
+      </div>
       <div class="modal-actions">
         <button id="estimateExportCancel" class="btn btn-ghost" type="button">取消</button>
         <button id="estimateExportConfirm" class="btn btn-primary" type="button">确认导出</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="pointsExportOverlay" class="modal-overlay hidden">
+    <div class="modal estimate-export-modal" role="dialog" aria-modal="true" aria-labelledby="pointsExportTitle">
+      <h2 id="pointsExportTitle">导出培育商品积分 Excel</h2>
+      <div class="export-mode-group" role="radiogroup" aria-label="选择导出格式">
+        <label class="export-mode-option">
+          <input type="radio" name="pointsExportMode" value="browse" checked>
+          <span>
+            <strong>当前页面浏览表单</strong>
+            <small>按当前页面 15 列明细格式导出全部商品积分</small>
+          </span>
+        </label>
+        <label class="export-mode-option">
+          <input type="radio" name="pointsExportMode" value="template">
+          <span>
+            <strong>按“积分产生活动-导入模板”导出</strong>
+            <small>仅导出已启用且本期积分 &gt; 0 的商品，严格保持原始模板格式</small>
+          </span>
+        </label>
+      </div>
+      <div id="pointsTemplateExportSection" class="export-template-preview hidden">
+        <div class="export-card-fields">
+          <label>
+            <span>积分卡编码</span>
+            <input id="pointsExportCardCode" type="text" value="AHJFK3416" autocomplete="off">
+          </label>
+          <label>
+            <span>积分卡名称</span>
+            <input id="pointsExportCardName" type="text" value="徽韵香积分卡" autocomplete="off">
+          </label>
+        </div>
+        <div id="pointsTemplateSummary" class="export-template-summary">正在加载预览…</div>
+        <div id="pointsTemplateWarning" class="export-inner-code-warning hidden"></div>
+      </div>
+      <div class="modal-actions">
+        <button id="pointsExportCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="pointsExportConfirm" class="btn btn-primary" type="button">确认导出</button>
       </div>
     </div>
   </div>
