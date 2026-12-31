@@ -10,7 +10,7 @@ from openpyxl import Workbook
 from core.cleaner import VALUABLE_FIELDS, clean_file
 from core.storage import NotFoundError, Storage
 
-HEADERS = [*VALUABLE_FIELDS, "建议零售价", "批发价", "购入价"]
+HEADERS = [*VALUABLE_FIELDS, "建议零售价", "批发价", "购入价", "商品内码"]
 
 
 def build_file(rows: list[list]) -> Path:
@@ -50,6 +50,7 @@ def row(
         retail,
         wholesale,
         transfer,
+        f"3416{code}",
     ]
 
 

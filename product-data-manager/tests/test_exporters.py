@@ -31,6 +31,7 @@ class ExporterHeaderTests(unittest.TestCase):
                 {
                     "row_no": 2,
                     "code": "021001015",
+                    "inner_code": "3413240426000004411",
                     "name": "测试烟",
                     "manufacturer": "测试工业",
                     "brand": "测试品牌",
@@ -51,6 +52,7 @@ class ExporterHeaderTests(unittest.TestCase):
             [
                 "行号",
                 "卷烟编码",
+                "商品内码",
                 "卷烟名称",
                 "厂家简称",
                 "品牌名称",

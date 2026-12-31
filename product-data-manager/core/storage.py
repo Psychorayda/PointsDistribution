@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from collections import Counter
@@ -8,12 +9,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterator
 
+from openpyxl import load_workbook
+
 from .cleaner import CleanResult
 from .filtering import apply_filters
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_DB_PATH = BASE_DIR / "data" / "app.db"
+SEED_INNER_CODES_PATH = (
+    Path(__file__).resolve().parent / "templates" / "product_inner_codes_seed.json"
+)
+MISSING_INNER_CODE_REASON = "商品内码缺失"
 
 
 class VersionExistsError(Exception):
@@ -29,7 +36,7 @@ class ReviewError(Exception):
 
 
 _PRODUCT_COLUMNS = """
-    id, version_id, row_no, code, name, manufacturer, brand,
+    id, version_id, row_no, code, inner_code, name, manufacturer, brand,
     pack_barcode, carton_barcode, transfer_price, wholesale_price,
     retail_price, price_class, anomaly_reasons, review_status,
     anomaly_cleared, reviewed_at
@@ -38,6 +45,7 @@ _PRODUCT_COLUMNS = """
 _SORT_COLUMNS = {
     "row_no": "row_no",
     "code": "code",
+    "inner_code": "inner_code",
     "name": "name",
     "manufacturer": "manufacturer",
     "brand": "brand",
@@ -77,6 +85,7 @@ CREATE TABLE IF NOT EXISTS products (
     version_id INTEGER NOT NULL,
     row_no INTEGER NOT NULL,
     code TEXT NOT NULL DEFAULT '',
+    inner_code TEXT NOT NULL DEFAULT '',
     name TEXT NOT NULL DEFAULT '',
     manufacturer TEXT NOT NULL DEFAULT '',
     brand TEXT NOT NULL DEFAULT '',
@@ -91,6 +100,12 @@ CREATE TABLE IF NOT EXISTS products (
     anomaly_cleared INTEGER NOT NULL DEFAULT 0,
     reviewed_at TEXT,
     FOREIGN KEY (version_id) REFERENCES versions(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS product_inner_codes (
+    code TEXT PRIMARY KEY,
+    inner_code TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_products_version ON products(version_id);
@@ -117,6 +132,31 @@ def _values(value: Any) -> list[str]:
     return [text] if text else []
 
 
+def _split_reasons(raw: Any) -> list[str]:
+    return [part.strip() for part in str(raw or "").split("；") if part.strip()]
+
+
+def _apply_inner_code_reason(raw_reasons: Any, has_inner_code: bool) -> tuple[str, bool]:
+    """根据是否有商品内码更新异常原因列表，返回 (新原因字符串, 是否移除过缺码异常)。"""
+    reasons = _split_reasons(raw_reasons)
+    had_missing = MISSING_INNER_CODE_REASON in reasons
+    if has_inner_code:
+        if had_missing:
+            reasons = [r for r in reasons if r != MISSING_INNER_CODE_REASON]
+        return "；".join(reasons), had_missing
+    if not had_missing:
+        reasons.append(MISSING_INNER_CODE_REASON)
+    return "；".join(reasons), False
+
+
+def _cell_text(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value).strip()
+
+
 class Storage:
     def __init__(self, db_path: str | Path | None = None) -> None:
         configured = db_path or os.environ.get("PDM_DB") or DEFAULT_DB_PATH
@@ -139,15 +179,87 @@ class Storage:
         finally:
             connection.close()
 
+    def _ensure_columns(
+        self,
+        connection: sqlite3.Connection,
+        table: str,
+        definitions: dict[str, str],
+    ) -> set[str]:
+        existing = {
+            row["name"]
+            for row in connection.execute(f"PRAGMA table_info({table})").fetchall()
+        }
+        added: set[str] = set()
+        for name, ddl in definitions.items():
+            if name not in existing:
+                connection.execute(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+                added.add(name)
+        return added
+
+    def _seed_inner_codes(self, connection: sqlite3.Connection) -> None:
+        count = int(
+            connection.execute(
+                "SELECT COUNT(*) FROM product_inner_codes"
+            ).fetchone()[0]
+        )
+        if count == 0 and SEED_INNER_CODES_PATH.exists():
+            seed_data = json.loads(
+                SEED_INNER_CODES_PATH.read_text(encoding="utf-8")
+            )
+            now = _now()
+            rows = [
+                (str(code).strip(), str(inner).strip(), now)
+                for code, inner in seed_data.items()
+                if str(code).strip() and str(inner).strip()
+            ]
+            if rows:
+                connection.executemany(
+                    """
+                    INSERT OR IGNORE INTO product_inner_codes (code, inner_code, updated_at)
+                    VALUES (?, ?, ?)
+                    """,
+                    rows,
+                )
+        # 幂等回填历史商品内码（不改动既有 anomaly_reasons / review_status）
+        connection.execute(
+            """
+            UPDATE products
+            SET inner_code = (
+                SELECT m.inner_code
+                FROM product_inner_codes m
+                WHERE m.code = products.code
+            )
+            WHERE (inner_code IS NULL OR inner_code = '')
+              AND EXISTS (
+                SELECT 1
+                FROM product_inner_codes m
+                WHERE m.code = products.code AND m.inner_code <> ''
+              )
+            """
+        )
+
     def _init_schema(self) -> None:
         with self._connection() as connection:
             connection.executescript(_SCHEMA)
+            self._ensure_columns(
+                connection,
+                "products",
+                {"inner_code": "TEXT NOT NULL DEFAULT ''"},
+            )
+            self._seed_inner_codes(connection)
             version_ids = [
                 row["id"]
                 for row in connection.execute("SELECT id FROM versions").fetchall()
             ]
             for version_id in version_ids:
                 self._refresh_stats(connection, version_id)
+
+    def get_inner_code_map(self) -> dict[str, str]:
+        with self._connection() as connection:
+            rows = connection.execute(
+                "SELECT code, inner_code FROM product_inner_codes WHERE inner_code <> ''"
+            ).fetchall()
+        return {str(row["code"]): str(row["inner_code"]) for row in rows}
 
     # ---------- versions ----------
 
@@ -160,10 +272,57 @@ class Storage:
 
     def create_version(self, result: CleanResult) -> dict[str, Any]:
         total = result.total_rows
-        pending = result.pending_rows
-        normal = total - pending
+        now = _now()
         try:
             with self._connection() as connection:
+                mapping_rows = connection.execute(
+                    "SELECT code, inner_code FROM product_inner_codes WHERE inner_code <> ''"
+                ).fetchall()
+                inner_map = {
+                    str(r["code"]).strip(): str(r["inner_code"]).strip()
+                    for r in mapping_rows
+                }
+
+                prepared_rows = []
+                new_mappings: list[tuple[str, str, str]] = []
+                pending = 0
+                for row in result.rows:
+                    code = str(row.code or "").strip()
+                    inner_code = str(getattr(row, "inner_code", "") or "").strip()
+                    if inner_code:
+                        if code:
+                            inner_map[code] = inner_code
+                            new_mappings.append((code, inner_code, now))
+                    elif code:
+                        inner_code = inner_map.get(code, "")
+
+                    reasons = row.anomaly_reasons
+                    status = row.review_status
+                    if not inner_code:
+                        reasons, _ = _apply_inner_code_reason(reasons, False)
+                        status = "待审核"
+                    if status == "待审核":
+                        pending += 1
+                    prepared_rows.append(
+                        (
+                            row.row_no,
+                            code,
+                            inner_code,
+                            row.name,
+                            row.manufacturer,
+                            row.brand,
+                            row.pack_barcode,
+                            row.carton_barcode,
+                            row.transfer_price,
+                            row.wholesale_price,
+                            row.retail_price,
+                            row.price_class,
+                            reasons,
+                            status,
+                        )
+                    )
+
+                normal = total - pending
                 cursor = connection.execute(
                     """
                     INSERT INTO versions (
@@ -175,7 +334,7 @@ class Storage:
                     (
                         result.version_key,
                         result.source_filename,
-                        _now(),
+                        now,
                         total,
                         normal,
                         pending,
@@ -186,32 +345,25 @@ class Storage:
                 connection.executemany(
                     """
                     INSERT INTO products (
-                        version_id, row_no, code, name, manufacturer, brand,
+                        version_id, row_no, code, inner_code, name, manufacturer, brand,
                         pack_barcode, carton_barcode, transfer_price,
                         wholesale_price, retail_price, price_class,
                         anomaly_reasons, review_status
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    [
-                        (
-                            version_id,
-                            row.row_no,
-                            row.code,
-                            row.name,
-                            row.manufacturer,
-                            row.brand,
-                            row.pack_barcode,
-                            row.carton_barcode,
-                            row.transfer_price,
-                            row.wholesale_price,
-                            row.retail_price,
-                            row.price_class,
-                            row.anomaly_reasons,
-                            row.review_status,
-                        )
-                        for row in result.rows
-                    ],
+                    [(version_id, *vals) for vals in prepared_rows],
                 )
+                if new_mappings:
+                    connection.executemany(
+                        """
+                        INSERT INTO product_inner_codes (code, inner_code, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(code) DO UPDATE SET
+                            inner_code = excluded.inner_code,
+                            updated_at = excluded.updated_at
+                        """,
+                        new_mappings,
+                    )
         except sqlite3.IntegrityError as exc:
             if "UNIQUE" in str(exc).upper():
                 raise VersionExistsError(
@@ -297,6 +449,7 @@ class Storage:
                 keyword in str(item.get(field) or "").lower()
                 for field in (
                     "code",
+                    "inner_code",
                     "name",
                     "manufacturer",
                     "brand",
@@ -506,6 +659,31 @@ class Storage:
                 return None
 
         with self._connection() as connection:
+            inner_code = text("inner_code")
+            if inner_code:
+                connection.execute(
+                    """
+                    INSERT INTO product_inner_codes (code, inner_code, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(code) DO UPDATE SET
+                        inner_code = excluded.inner_code,
+                        updated_at = excluded.updated_at
+                    """,
+                    (code, inner_code, _now()),
+                )
+            else:
+                row_map = connection.execute(
+                    "SELECT inner_code FROM product_inner_codes WHERE code = ?",
+                    (code,),
+                ).fetchone()
+                inner_code = str(row_map["inner_code"] or "").strip() if row_map else ""
+
+            reasons = ""
+            review_status = "正常"
+            if not inner_code:
+                reasons = MISSING_INNER_CODE_REASON
+                review_status = "待审核"
+
             max_row = connection.execute(
                 "SELECT COALESCE(MAX(row_no), 0) AS row_no FROM products "
                 "WHERE version_id = ?",
@@ -514,16 +692,17 @@ class Storage:
             cursor = connection.execute(
                 """
                 INSERT INTO products (
-                    version_id, row_no, code, name, manufacturer, brand,
+                    version_id, row_no, code, inner_code, name, manufacturer, brand,
                     pack_barcode, carton_barcode, transfer_price,
                     wholesale_price, retail_price, price_class,
                     anomaly_reasons, review_status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '正常')
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     version_id,
                     int(max_row["row_no"] or 0) + 1,
                     code,
+                    inner_code,
                     name,
                     text("manufacturer"),
                     text("brand"),
@@ -533,6 +712,8 @@ class Storage:
                     number("wholesale_price"),
                     number("retail_price"),
                     text("price_class"),
+                    reasons,
+                    review_status,
                 ),
             )
             product_id = int(cursor.lastrowid)
@@ -540,6 +721,211 @@ class Storage:
         return {
             "product": self.get_product(product_id),
             "version": self.get_version(version_id),
+        }
+
+    def update_product_inner_code(
+        self, product_id: int, inner_code: str
+    ) -> dict[str, Any]:
+        cleaned = str(inner_code or "").strip()
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT id, version_id, code, anomaly_reasons, review_status, anomaly_cleared
+                FROM products WHERE id = ?
+                """,
+                (product_id,),
+            ).fetchone()
+            if row is None:
+                raise NotFoundError(f"记录 {product_id} 不存在")
+
+            code = str(row["code"] or "").strip()
+            new_reasons, removed_missing = _apply_inner_code_reason(
+                row["anomaly_reasons"], bool(cleaned)
+            )
+            if cleaned:
+                if code:
+                    connection.execute(
+                        """
+                        INSERT INTO product_inner_codes (code, inner_code, updated_at)
+                        VALUES (?, ?, ?)
+                        ON CONFLICT(code) DO UPDATE SET
+                            inner_code = excluded.inner_code,
+                            updated_at = excluded.updated_at
+                        """,
+                        (code, cleaned, _now()),
+                    )
+                if not new_reasons:
+                    new_status = "正常"
+                    new_cleared = 0
+                    new_reviewed_at = None
+                elif removed_missing and int(row["anomaly_cleared"] or 0) == 1:
+                    new_status = str(row["review_status"])
+                    new_cleared = 1
+                    new_reviewed_at = _now()
+                else:
+                    new_status = "待审核"
+                    new_cleared = 0
+                    new_reviewed_at = None
+            else:
+                new_status = "待审核"
+                new_cleared = 0
+                new_reviewed_at = None
+
+            connection.execute(
+                """
+                UPDATE products
+                SET inner_code = ?, anomaly_reasons = ?, review_status = ?,
+                    anomaly_cleared = ?, reviewed_at = ?
+                WHERE id = ?
+                """,
+                (cleaned, new_reasons, new_status, new_cleared, new_reviewed_at, product_id),
+            )
+            version_id = int(row["version_id"])
+            self._refresh_stats(connection, version_id)
+
+        return {
+            "product": self.get_product(product_id),
+            "version": self.get_version(version_id),
+        }
+
+    def import_inner_codes_from_xlsx(
+        self, path: str | Path, version_id: int | None = None
+    ) -> dict[str, int]:
+        path = Path(path)
+        workbook = load_workbook(path, read_only=True, data_only=True)
+        extracted: dict[str, str] = {}
+        try:
+            for worksheet in workbook.worksheets:
+                rows_iter = worksheet.iter_rows(values_only=True)
+                header_row = None
+                code_idx: int | None = None
+                inner_idx: int | None = None
+                for _ in range(10):
+                    candidate = next(rows_iter, None)
+                    if candidate is None:
+                        break
+                    headers = [_cell_text(v) for v in candidate]
+                    c_i = None
+                    if "商品编码" in headers:
+                        c_i = headers.index("商品编码")
+                    elif "卷烟编码" in headers:
+                        c_i = headers.index("卷烟编码")
+                    in_i = headers.index("商品内码") if "商品内码" in headers else None
+                    if c_i is not None and in_i is not None:
+                        header_row = headers
+                        code_idx = c_i
+                        inner_idx = in_i
+                        break
+                if header_row is None or code_idx is None or inner_idx is None:
+                    continue
+                for raw_row in rows_iter:
+                    if not raw_row:
+                        continue
+                    code = (
+                        _cell_text(raw_row[code_idx])
+                        if code_idx < len(raw_row)
+                        else ""
+                    )
+                    inner = (
+                        _cell_text(raw_row[inner_idx])
+                        if inner_idx < len(raw_row)
+                        else ""
+                    )
+                    if code and inner:
+                        extracted[code] = inner
+                if extracted:
+                    break
+        finally:
+            workbook.close()
+
+        if not extracted:
+            raise ValueError(
+                "未在文件中找到同时包含「商品编码/卷烟编码」与「商品内码」列的有效数据"
+            )
+
+        now = _now()
+        backfilled = 0
+        cleared = 0
+        touched_versions: set[int] = set()
+        with self._connection() as connection:
+            if version_id is not None:
+                exists = connection.execute(
+                    "SELECT 1 FROM versions WHERE id = ?", (int(version_id),)
+                ).fetchone()
+                if exists is None:
+                    raise NotFoundError(f"版本 {version_id} 不存在")
+
+            connection.executemany(
+                """
+                INSERT INTO product_inner_codes (code, inner_code, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(code) DO UPDATE SET
+                    inner_code = excluded.inner_code,
+                    updated_at = excluded.updated_at
+                """,
+                [(code, inner, now) for code, inner in extracted.items()],
+            )
+
+            if version_id is not None:
+                target_rows = connection.execute(
+                    """
+                    SELECT id, version_id, code, inner_code, anomaly_reasons, review_status
+                    FROM products
+                    WHERE version_id = ?
+                    """,
+                    (int(version_id),),
+                ).fetchall()
+            else:
+                target_rows = connection.execute(
+                    """
+                    SELECT id, version_id, code, inner_code, anomaly_reasons, review_status
+                    FROM products
+                    """
+                ).fetchall()
+
+            for row in target_rows:
+                code = str(row["code"] or "").strip()
+                new_inner = extracted.get(code)
+                if not new_inner:
+                    continue
+                old_inner = str(row["inner_code"] or "").strip()
+                new_reasons, removed_missing = _apply_inner_code_reason(
+                    row["anomaly_reasons"], True
+                )
+                if old_inner == new_inner and not removed_missing:
+                    continue
+                if old_inner != new_inner:
+                    backfilled += 1
+                new_status = str(row["review_status"])
+                new_reviewed_at = None
+                if removed_missing:
+                    cleared += 1
+                    new_status = "正常" if not new_reasons else "待审核"
+                connection.execute(
+                    """
+                    UPDATE products
+                    SET inner_code = ?, anomaly_reasons = ?, review_status = ?,
+                        reviewed_at = CASE WHEN ? = '正常' AND ? = '' THEN NULL ELSE reviewed_at END
+                    WHERE id = ?
+                    """,
+                    (
+                        new_inner,
+                        new_reasons,
+                        new_status,
+                        new_status,
+                        new_reasons,
+                        int(row["id"]),
+                    ),
+                )
+                touched_versions.add(int(row["version_id"]))
+
+            for vid in touched_versions:
+                self._refresh_stats(connection, vid)
+
+        return {
+            "mapping_updated": len(extracted),
+            "products_backfilled": backfilled,
+            "anomalies_cleared": cleared,
         }
 
     # ---------- review ----------

@@ -48,6 +48,7 @@ class CleanRow:
     price_class: str
     anomaly_reasons: str
     review_status: str
+    inner_code: str = ""
 
     @property
     def is_pending(self) -> bool:
@@ -168,6 +169,7 @@ def _build_row(
     reasons: list[str] = []
 
     code = text("卷烟编码")
+    inner_code = text("商品内码")
     name = text("卷烟名称")
     manufacturer = text("厂家简称")
     brand = text("品牌名称")
@@ -244,6 +246,7 @@ def _build_row(
         price_class=price_class,
         anomaly_reasons="；".join(reasons),
         review_status="待审核" if reasons else "正常",
+        inner_code=inner_code,
     )
 
 

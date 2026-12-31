@@ -16,6 +16,7 @@ BORDER = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 RESULT_HEADERS = [
     "行号",
     "卷烟编码",
+    "商品内码",
     "卷烟名称",
     "厂家简称",
     "品牌名称",
@@ -32,6 +33,7 @@ RESULT_HEADERS = [
 COLUMN_WIDTHS = {
     "行号": 9,
     "卷烟编码": 14,
+    "商品内码": 22,
     "卷烟名称": 34,
     "厂家简称": 14,
     "品牌名称": 14,
@@ -47,7 +49,7 @@ COLUMN_WIDTHS = {
     "异常原因": 42,
 }
 
-TEXT_COLUMNS = {"卷烟编码", "包条形码", "条条形码"}
+TEXT_COLUMNS = {"卷烟编码", "商品内码", "包条形码", "条条形码"}
 PRICE_COLUMNS = {"工商调拨价", "统一批发价", "建议零售价"}
 
 
@@ -94,6 +96,7 @@ def _export_values(row: dict[str, Any]) -> list[Any]:
     return [
         row.get("row_no"),
         row.get("code", ""),
+        row.get("inner_code", ""),
         row.get("name", ""),
         row.get("manufacturer", ""),
         row.get("brand", ""),
