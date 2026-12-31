@@ -86,6 +86,12 @@ from core.storage import (
     Storage,
     VersionExistsError,
 )
+from core.template_exporter import (
+    build_consume_activity_template_export,
+    build_points_earn_template_export,
+    preview_consume_activity_export,
+    preview_points_earn_export,
+)
 from core.version_center_storage import (
     CycleNotEmptyError,
     VersionCenterError,
@@ -116,6 +122,10 @@ app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 class ReviewPayload(BaseModel):
     action: str
+
+
+class InnerCodePayload(BaseModel):
+    inner_code: str = ""
 
 
 class BatchReviewPayload(BaseModel):
@@ -780,6 +790,20 @@ def _query_products(version_id: int, **filters) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+def _product_rows_for_template(
+    version_id: int | None = None,
+) -> list[dict[str, Any]]:
+    if version_id is not None:
+        try:
+            return store.get_all_products(int(version_id))
+        except NotFoundError:
+            pass
+    versions = store.list_versions()
+    if not versions:
+        return []
+    return store.get_all_products(int(versions[0]["id"]))
+
+
 @app.patch("/api/products/{product_id}/review")
 def review_product(product_id: int, payload: ReviewPayload) -> dict:
     try:
@@ -788,6 +812,55 @@ def review_product(product_id: int, payload: ReviewPayload) -> dict:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ReviewError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.patch("/api/products/{product_id}/inner-code")
+def update_product_inner_code(
+    product_id: int, payload: InnerCodePayload
+) -> dict:
+    try:
+        return store.update_product_inner_code(product_id, payload.inner_code)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/products/import-inner-codes")
+async def import_product_inner_codes(
+    file: UploadFile = File(...), version_id: int | None = Form(None)
+) -> dict:
+    filename = Path(file.filename or "").name
+    if not filename or Path(filename).suffix.lower() != ".xlsx":
+        raise HTTPException(
+            status_code=400,
+            detail="仅支持 .xlsx 文件，请上传包含「商品编码/卷烟编码」与「商品内码」列的 Excel 文件",
+        )
+    payload = await file.read()
+    if len(payload) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="文件超过 20MB，无法导入")
+    if not payload:
+        raise HTTPException(status_code=400, detail="上传的文件为空")
+
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            delete=False, suffix=".xlsx"
+        ) as temp_file:
+            temp_file.write(payload)
+            temp_path = Path(temp_file.name)
+        return store.import_inner_codes_from_xlsx(temp_path, version_id=version_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(
+            status_code=400, detail=f"解析内码文件失败：{exc}"
+        ) from exc
+    finally:
+        if temp_path is not None and temp_path.exists():
+            temp_path.unlink(missing_ok=True)
 
 
 @app.post("/api/versions/{version_id}/products/add")
@@ -1976,10 +2049,35 @@ def delete_product_point_small_version(
     return {"status": "deleted"}
 
 
+@app.get("/api/product-points/versions/{version_id}/export-preview")
+def export_product_point_preview(
+    version_id: int, small_version_id: int | None = None
+) -> dict:
+    try:
+        data = product_point_store.get_export_data(
+            version_id, small_version_id
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ProductPointError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    products = _product_rows_for_template()
+    inner_code_map = store.get_inner_code_map()
+    return preview_points_earn_export(
+        data["entries"], products, inner_code_map
+    )
+
+
 @app.get("/api/product-points/versions/{version_id}/export")
 def export_product_point_version(
-    version_id: int, small_version_id: int | None = None
+    version_id: int,
+    small_version_id: int | None = None,
+    mode: str = "browse",
+    card_code: str | None = None,
+    card_name: str | None = None,
 ) -> Response:
+    if mode not in ("browse", "template"):
+        raise HTTPException(status_code=400, detail=f"不支持的导出模式：{mode}")
     try:
         data = product_point_store.get_export_data(
             version_id, small_version_id
@@ -1991,14 +2089,23 @@ def export_product_point_version(
 
     version = data["version"]
     small_version = data["small_version"]
-    content = build_product_point_export(
-        version, small_version, data["entries"]
-    )
-    filename = f"培育商品积分_{version['version_key']}"
-    if small_version:
-        filename += f"_{small_version['version_date']}"
+    suffix = small_version["version_date"] if small_version else "草稿"
+    if mode == "template":
+        products = _product_rows_for_template()
+        inner_code_map = store.get_inner_code_map()
+        content = build_points_earn_template_export(
+            data["entries"],
+            products,
+            inner_code_map,
+            card_code=card_code,
+            card_name=card_name,
+        )
+        filename = f"积分产生活动-导入模板_{version['version_key']}_{suffix}"
     else:
-        filename += "_草稿"
+        content = build_product_point_export(
+            version, small_version, data["entries"]
+        )
+        filename = f"培育商品积分_{version['version_key']}_{suffix}"
     headers = {
         "Content-Disposition": (
             "attachment; filename*=UTF-8''" + quote(filename + ".xlsx")
@@ -2534,11 +2641,46 @@ def refresh_point_estimate_source(scenario_id: int) -> dict:
         raise _estimate_error(exc) from exc
 
 
+@app.get("/api/point-estimate/scenarios/{scenario_id}/export-template-preview")
+def export_point_estimate_template_preview(scenario_id: int) -> dict:
+    try:
+        detail = point_estimate_store.get_scenario(scenario_id)
+    except (NotFoundError, PointEstimateError) as exc:
+        raise _estimate_error(exc) from exc
+    products = _product_rows_for_template(detail.get("product_version_id"))
+    inner_code_map = store.get_inner_code_map()
+    return preview_consume_activity_export(detail, products, inner_code_map)
+
+
 @app.get("/api/point-estimate/scenarios/{scenario_id}/export")
 def export_point_estimate_scenario(
     scenario_id: int,
     sheets: str | None = Query(None),
+    mode: str = Query("standard"),
 ) -> Response:
+    if mode not in ("standard", "consume_template"):
+        raise HTTPException(status_code=400, detail=f"不支持的导出模式：{mode}")
+    if mode == "consume_template":
+        try:
+            detail = point_estimate_store.get_scenario(scenario_id)
+            products = _product_rows_for_template(
+                detail.get("product_version_id")
+            )
+            inner_code_map = store.get_inner_code_map()
+            content = build_consume_activity_template_export(
+                detail, products, inner_code_map
+            )
+        except (NotFoundError, PointEstimateError, EstimateError, ValueError) as exc:
+            raise _estimate_error(exc) from exc
+        filename = (
+            f"消费活动-导入模板_{detail.get('cycle_label') or detail.get('cycle_id')}"
+            f"_{detail.get('name') or scenario_id}.xlsx"
+        )
+        return Response(
+            content=content,
+            media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename)},
+        )
     try:
         selected_sheets = parse_export_sheets(sheets)
         detail, customers = _estimate_inputs(scenario_id)
