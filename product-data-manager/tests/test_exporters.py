@@ -277,19 +277,41 @@ class ExporterHeaderTests(unittest.TestCase):
             "cycle_label": "12月第1周",
             "cycle_start": "2026-12-01",
             "cycle_end": "2026-12-07",
+            "products": [
+                {
+                    "id": 1,
+                    "priority": 1,
+                    "sort_order": 1,
+                    "name": "测试烟",
+                    "barcode": "6901028000001",
+                    "manufacturer": "测试工业",
+                    "points": 10,
+                    "stock_box": 2.0,
+                    "stock_carton": 500,
+                    "target_box": 1.0,
+                    "target_carton": 250,
+                    "enabled": True,
+                }
+            ],
         }
         result = {
-            "summary": {},
+            "summary": {
+                "total_demand_units": 375,
+                "total_used_points": 3750,
+            },
             "guard": {},
             "products": [
                 {
                     "name": "测试烟",
+                    "points": 10,
                     "demand_box": 1.5,
                     "demand_units": 375,
-                    "gap_target_box": 0.5,
-                    "gap_target_units": 125,
+                    "target_box": 1.0,
+                    "target_carton": 250,
+                    "stock_box": 2.0,
                     "stock_carton": 500,
-                    "gap_stock_box": -0.5,
+                    "target_achievement": 150.0,
+                    "coverage_rate": 75.0,
                     "used_points": 3750,
                     "used_share": 50,
                     "standalone_demand_box": 2.0,
@@ -304,10 +326,11 @@ class ExporterHeaderTests(unittest.TestCase):
                     "customer_count": 3,
                     "total_points": 100,
                     "avg_points": 33.33,
+                    "total_demand_units": 30,
                     "total_used_points": 50,
                     "remaining_points": 50,
                     "usage_rate": 50,
-                    "per_product": [{"policy_cumulative_points": 10}],
+                    "per_product": [{"policy_cumulative_points": 100}],
                 }
             ],
             "warnings": [
@@ -324,11 +347,12 @@ class ExporterHeaderTests(unittest.TestCase):
             workbook.sheetnames,
             [
                 "测算说明",
+                "商品优先级与目标",
+                "兑换上限矩阵",
                 "商品明细",
                 "积分段汇总",
-                "上限矩阵",
                 "客户明细",
-                "预警清单",
+                "异常与预警",
             ],
         )
         self.assertEqual(
@@ -336,13 +360,32 @@ class ExporterHeaderTests(unittest.TestCase):
             [
                 "商品名称",
                 "预计需求（箱/条）",
-                "与目标差（箱/条）",
-                "与库存差（箱/条）",
+                "目标（箱/条）",
+                "库存（箱/条）",
+                "预计占比目标%",
+                "预计占比库存%",
                 "使用积分",
                 "使用占比",
-                "独立需求（箱/条）",
+                "单规格全仓需求（箱/条）",
             ],
         )
+        self.assertEqual(
+            _headers(content, "兑换上限矩阵"),
+            [
+                "积分段",
+                "客户数",
+                "测试烟",
+                "当前总兑换上限（条/户）",
+                "单户政策消耗积分",
+                "全段预计兑换（条）",
+                "全段预计消耗积分",
+            ],
+        )
+        matrix_rows = list(workbook["兑换上限矩阵"].iter_rows(values_only=True))
+        self.assertEqual(matrix_rows[1], ("0-99", 3, 10, 10, 100, 30, 50))
+        self.assertEqual(matrix_rows[2][0], "预计消耗（箱）")
+        self.assertEqual(matrix_rows[3][0], "目标消耗（箱）")
+        self.assertEqual(matrix_rows[3][2], 1.0)
         self.assertEqual(
             _headers(content, "积分段汇总"),
             [
@@ -357,10 +400,27 @@ class ExporterHeaderTests(unittest.TestCase):
             ],
         )
         self.assertEqual(
-            _headers(content, "预警清单"),
+            _headers(content, "异常与预警"),
             ["级别", "类型", "提示内容"],
         )
         workbook.close()
+
+        selective = build_point_estimate_export(
+            detail,
+            result,
+            None,
+            selected_sheets=["matrix", "products"],
+        )
+        wb_selective = load_workbook(BytesIO(selective), read_only=True)
+        self.assertEqual(wb_selective.sheetnames, ["兑换上限矩阵", "商品明细"])
+        wb_selective.close()
+
+        with self.assertRaises(ValueError):
+            build_point_estimate_export(detail, result, None, selected_sheets=[])
+        with self.assertRaises(ValueError):
+            build_point_estimate_export(
+                detail, result, None, selected_sheets=["invalid_panel"]
+            )
 
 
 if __name__ == "__main__":

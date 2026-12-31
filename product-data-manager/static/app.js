@@ -1680,9 +1680,10 @@
 
   const estimateState = {
     context: null, cycles: [], cycleId: null, scenarios: [], detail: null,
-    result: null, dirty: false, saving: false, calculating: false,
+    result: null, dirty: false, saving: false, creating: false, calculating: false,
     calcTimer: null, calcSeq: 0, contextSeq: 0, undoStack: [],
     activeTab: "products", expandedTiers: new Set(),
+    collapsedPanels: {},
     selectedPreset: "custom",
     customers: {
       search: "", tierSeq: "", district: "", status: "all", sort: "available_points",
@@ -1707,6 +1708,7 @@
 
   let viewSeq = 0;
   let confirmAction = null;
+  let classStatusModalState = null;
   let toastTimer = null;
   let filterSearchTimer = null;
   let uploading = false;
@@ -2083,6 +2085,20 @@
     estimateColumnsAll: $("estimateColumnsAll"),
     estimateColumnsCancel: $("estimateColumnsCancel"),
     estimateColumnsConfirm: $("estimateColumnsConfirm"),
+    estimateExportOverlay: $("estimateExportOverlay"),
+    estimateExportAll: $("estimateExportAll"),
+    estimateExportList: $("estimateExportList"),
+    estimateExportCancel: $("estimateExportCancel"),
+    estimateExportConfirm: $("estimateExportConfirm"),
+    estimatePanels: Array.from(document.querySelectorAll("[data-estimate-panel]")),
+    estimatePanelToggles: Array.from(document.querySelectorAll("[data-estimate-collapse]")),
+    classStatusOverlay: $("classStatusOverlay"),
+    classStatusTitle: $("classStatusTitle"),
+    classStatusSubtitle: $("classStatusSubtitle"),
+    classStatusNotice: $("classStatusNotice"),
+    classStatusOptions: $("classStatusOptions"),
+    classStatusCancel: $("classStatusCancel"),
+    classStatusConfirm: $("classStatusConfirm"),
     estimatePresetOverlay: $("estimatePresetOverlay"),
     estimatePresetTitle: $("estimatePresetTitle"),
     estimatePresetDesc: $("estimatePresetDesc"),
@@ -9161,8 +9177,6 @@
 
   function appendClassificationCell(tr, entry, context) {
     const st = context === "points" ? pointsState : incentiveState;
-    const currentModule = context === "points" ? "nurture" : "incentive";
-    const targetModule = currentModule === "nurture" ? "incentive" : "nurture";
     const barcode = String(entry.barcode || "").trim();
     const state = classificationStateOf(entry, context);
     const td = document.createElement("td");
@@ -9175,15 +9189,16 @@
     tag.className = `class-state-tag is-${state.tone}`;
     tag.textContent = state.label;
     tag.disabled = st.readOnly;
+    tag.title =
+      state.tone === "conflict"
+        ? state.conflict.message || "上期分类与本期价格关系不一致，点击手动选择分类状态"
+        : `当前状态：${state.label}，点击手动选择分类状态`;
+    tag.addEventListener("click", (event) => {
+      event.stopPropagation();
+      openClassStatusModal(context, entry);
+    });
 
     if (state.tone === "conflict") {
-      tag.title =
-        state.conflict.message ||
-        "上期分类与本期价格关系不一致，点击确认沿用上期方案并逆转分类";
-      tag.addEventListener("click", (event) => {
-        event.stopPropagation();
-        handleReverseEntry(context, entry, currentModule, true);
-      });
       const actions = document.createElement("div");
       actions.className = "class-reverse-actions";
       const ignoreBtn = document.createElement("button");
@@ -9197,23 +9212,7 @@
       });
       actions.append(ignoreBtn);
       wrap.append(tag, actions);
-    } else if (state.tone === "manual") {
-      tag.title = `已由人工将分类逆转为${moduleLabel(
-        state.override
-      )}，点击可恢复自然分类`;
-      tag.addEventListener("click", (event) => {
-        event.stopPropagation();
-        handleClearOverride(context, entry);
-      });
-      wrap.append(tag);
     } else {
-      tag.title = state.natural
-        ? `按当前价差关系自动归类为${state.label}，点击可逆转分类`
-        : "按当前价差关系自动归类，点击可逆转分类";
-      tag.addEventListener("click", (event) => {
-        event.stopPropagation();
-        handleReverseEntry(context, entry, targetModule, false);
-      });
       wrap.append(tag);
     }
     td.append(wrap);
@@ -10642,31 +10641,179 @@
     }
   }
 
-  function handleReverseEntry(context, entry, targetModule, fromConflict) {
+  function closeClassStatusModal() {
+    els.classStatusOverlay?.classList.add("hidden");
+    classStatusModalState = null;
+  }
+
+  function openClassStatusModal(context, entry) {
     const st = context === "points" ? pointsState : incentiveState;
-    if (st.readOnly) {
+    if (st.readOnly || !els.classStatusOverlay || !els.classStatusOptions) {
       return;
     }
+    const state = classificationStateOf(entry, context);
+    const natural = entry.natural_module || "";
+    const naturalLabel =
+      natural === "nurture" || natural === "incentive"
+        ? `自然${moduleLabel(natural)}`
+        : "自然兼容";
+    const currentChoice =
+      state.tone === "conflict"
+        ? ""
+        : state.override === "nurture"
+          ? "nurture"
+          : state.override === "incentive"
+            ? "incentive"
+            : "natural";
     const currentModule = context === "points" ? "nurture" : "incentive";
-    const currentState = classificationStateOf(entry, context);
-    const targetLabel = fromConflict
-      ? `人工${moduleLabel(currentModule)}`
-      : `人工${moduleLabel(targetModule)}`;
-    const parts = [
-      `将把「${entry.name || "该商品"}」的分类状态由「${currentState.label}」调整为「${targetLabel}」。`,
-      "确认后将同步更新培育、激励两张表的数据，并自动保存当前小版本。",
-    ];
-    if (st.dirty) {
-      parts.push("当前有未保存的修改，继续操作将丢弃这些修改。");
+    const spreadText =
+      entry.spread === null || entry.spread === undefined || entry.price_missing
+        ? "价差：缺失"
+        : `价差：${Number(entry.spread) > 0 ? "+" : ""}${Number(entry.spread).toFixed(2)}`;
+    if (els.classStatusSubtitle) {
+      els.classStatusSubtitle.textContent = `商品「${entry.name || "该商品"}」（条码 ${entry.barcode || "—"} · ${spreadText}）· 当前状态：${state.label}`;
     }
-    openConfirm({
-      title: "确认逆转商品分类？",
-      text: parts.join(""),
-      confirmLabel: "确认逆转",
-      danger: Boolean(st.dirty),
-      action: () =>
-        performReverseEntry(context, entry, targetModule, fromConflict),
-    });
+
+    if (els.classStatusNotice) {
+      const notices = [];
+      if (state.conflict) {
+        notices.push(
+          state.conflict.message ||
+            "上期分类与本期价格关系不一致，请手动单选确定该商品的最终分类状态。"
+        );
+      }
+      if (st.dirty) {
+        notices.push(
+          "当前表格有未保存的修改，确认调整分类状态将同步更新培育/激励两张表并丢弃未保存修改。"
+        );
+      }
+      if (notices.length) {
+        els.classStatusNotice.textContent = notices.join(" ");
+        els.classStatusNotice.classList.remove("hidden");
+        els.classStatusNotice.classList.toggle("is-danger", Boolean(st.dirty));
+      } else {
+        els.classStatusNotice.textContent = "";
+        els.classStatusNotice.classList.add("hidden");
+        els.classStatusNotice.classList.remove("is-danger");
+      }
+    }
+
+    const options = [
+      {
+        value: "natural",
+        label:
+          currentChoice === "natural"
+            ? `${naturalLabel}（按价差自动）`
+            : `恢复自然分类（${naturalLabel}）`,
+        desc:
+          natural === "nurture"
+            ? "按当前价差自动归入「培育商品积分」表，清除人工指定。"
+            : natural === "incentive"
+              ? "按当前价差自动归入「激励商品积分」表，清除人工指定。"
+              : "按当前价差自动保持「自然兼容」，培育/激励两张表均可见且启用互斥。",
+      },
+      {
+        value: "nurture",
+        label: "人工培育",
+        desc: "人工指定归入「培育商品积分」表，同时从激励商品积分表中隐藏。",
+      },
+      {
+        value: "incentive",
+        label: "人工激励",
+        desc: "人工指定归入「激励商品积分」表，同时从培育商品积分表中隐藏。",
+      },
+    ];
+
+    const initialSelected =
+      currentChoice || (state.tone === "conflict" ? currentModule : "natural");
+
+    classStatusModalState = {
+      context,
+      entry,
+      state,
+      currentChoice,
+      selected: initialSelected,
+    };
+
+    const syncSelectionUI = () => {
+      const selected = classStatusModalState?.selected || "";
+      for (const node of els.classStatusOptions.querySelectorAll(".class-status-option")) {
+        node.classList.toggle("is-selected", node.dataset.choice === selected);
+      }
+      if (els.classStatusConfirm) {
+        const unchanged =
+          classStatusModalState &&
+          classStatusModalState.state.tone !== "conflict" &&
+          selected === classStatusModalState.currentChoice;
+        els.classStatusConfirm.disabled = !selected || Boolean(unchanged);
+      }
+    };
+
+    els.classStatusOptions.replaceChildren();
+    for (const opt of options) {
+      const card = document.createElement("label");
+      card.className = "class-status-option";
+      card.dataset.choice = opt.value;
+      const radio = document.createElement("input");
+      radio.type = "radio";
+      radio.name = "classStatusChoice";
+      radio.value = opt.value;
+      radio.checked = opt.value === initialSelected;
+      radio.addEventListener("change", () => {
+        if (!radio.checked || !classStatusModalState) return;
+        classStatusModalState.selected = opt.value;
+        syncSelectionUI();
+      });
+      const body = document.createElement("div");
+      body.className = "class-status-option-body";
+      const head = document.createElement("div");
+      head.className = "class-status-option-head";
+      const title = document.createElement("strong");
+      title.textContent = opt.label;
+      head.append(title);
+      if (opt.value === currentChoice) {
+        const pill = document.createElement("span");
+        pill.className = "class-status-current-pill";
+        pill.textContent = "当前";
+        head.append(pill);
+      }
+      const desc = document.createElement("small");
+      desc.textContent = opt.desc;
+      body.append(head, desc);
+      card.append(radio, body);
+      els.classStatusOptions.append(card);
+    }
+
+    syncSelectionUI();
+    els.classStatusOverlay.classList.remove("hidden");
+  }
+
+  function confirmClassStatusModal() {
+    const payload = classStatusModalState;
+    if (!payload || !payload.selected) return;
+    const { context, entry, state, currentChoice, selected } = payload;
+    if (state.tone !== "conflict" && selected === currentChoice) {
+      closeClassStatusModal();
+      return;
+    }
+    const barcode = String(entry.barcode || "").trim();
+    const currentModule = context === "points" ? "nurture" : "incentive";
+    closeClassStatusModal();
+    if (selected === "natural") {
+      if (entry.class_override) {
+        performClearOverride(context, entry);
+      } else if (state.tone === "conflict" && barcode) {
+        dismissConflict(context, barcode);
+      }
+      return;
+    }
+    const fromConflict =
+      state.tone === "conflict" && selected === currentModule;
+    performReverseEntry(context, entry, selected, fromConflict);
+  }
+
+  function handleReverseEntry(context, entry, targetModule, fromConflict) {
+    openClassStatusModal(context, entry);
   }
 
   async function performClearOverride(context, entry) {
@@ -10732,30 +10879,7 @@
   }
 
   function handleClearOverride(context, entry) {
-    const st = context === "points" ? pointsState : incentiveState;
-    if (st.readOnly) {
-      return;
-    }
-    const state = classificationStateOf(entry, context);
-    const natural = entry.natural_module || "";
-    const naturalLabel =
-      natural === "nurture" || natural === "incentive"
-        ? `自然${moduleLabel(natural)}`
-        : "自然兼容";
-    const parts = [
-      `将把「${entry.name || "该商品"}」的分类状态由「${state.label}」恢复为「${naturalLabel}」。`,
-      "确认后将同步更新培育、激励两张表的数据，并自动保存当前小版本。",
-    ];
-    if (st.dirty) {
-      parts.push("当前有未保存的修改，继续操作将丢弃这些修改。");
-    }
-    openConfirm({
-      title: "确认恢复自然分类？",
-      text: parts.join(""),
-      confirmLabel: "确认恢复",
-      danger: Boolean(st.dirty),
-      action: () => performClearOverride(context, entry),
-    });
+    openClassStatusModal(context, entry);
   }
 
   async function loadPreviousPlan(context) {
@@ -11748,15 +11872,105 @@
     "末位保底": "按优先级排序后的最后一个商品，不会因为前面商品先消耗积分而在某些积分段完全无法兑换。系统通过保底保留率与每段最少保留条数限制前序商品上限，确保末位商品在每个积分段保留最低可兑潜力。",
     "保底达标": "某积分段扣完所有非末位商品后，末位商品剩余可兑潜力 ≥ 保底要求，即视为保底达标。保底要求取“初始潜力 × 保留率”和“每段最少保留条数”两者中的较大值。",
     "每段最少保留": "当某积分段初始有末位商品兑换潜力时，扣减前序商品后至少还要保留的末位商品可兑换条数，用于避免保留率设置较低时该段被完全耗尽。",
-    "独立需求": "假设客户不按优先级、把当前可用积分全部用于兑换某单一商品时的理论需求，计算方式为 Σ floor(客户当前积分 ÷ 该商品分值)。它不代表实际测算结果，仅用于提示客户可能跳过前序商品、直接兑换目标商品的风险。",
+    "单规格全仓需求": "假设客户不按优先级、把当前可用积分全部用于兑换某单一商品时的理论需求，计算方式为 Σ floor(客户当前积分 ÷ 该商品分值)。它不代表实际测算结果，仅用于提示客户可能跳过前序商品、直接兑换目标商品的风险。",
+    "预计占比目标%": "预计需求（条）÷ 目标消耗（条）× 100%，衡量当前方案下该品规的目标达成程度；目标为 0 时显示“—”。",
+    "预计占比库存%": "预计需求（条）÷ 当前库存（条）× 100%，衡量当前方案下该品规对现有库存的消耗比例；库存为 0 时显示“—”。",
     "单户累计上限（政策）": "某积分段单个客户在该商品及之前所有商品上的政策上限积分累计值，计算方式为 Σ(前序商品分值 × 该段单户上限)。它是政策允许的理论天花板，不等于每户实际都会用满；实际人均使用积分可在积分段展开明细中查看。",
     "末位初始潜力": "尚未兑换任何商品时，某积分段所有客户可用于兑换末位商品的条数之和，计算方式为 Σ floor(期初可用积分 ÷ 末位商品分值)。",
     "末位剩余潜力": "扣完所有非末位商品后、执行末位商品前，该积分段仍可用于兑换末位商品的条数之和，计算方式为 Σ floor(扣除前序商品后的剩余积分 ÷ 末位商品分值)。",
     "末位保留率": "末位剩余潜力 ÷ 末位初始潜力 × 100%，衡量末位商品在某积分段被前序商品挤占的程度；若初始潜力为 0，则按 100% 处理。",
   };
   const ESTIMATE_TERM_KEYS = Object.keys(ESTIMATE_TERMS).sort((a, b) => b.length - a.length);
+  const ESTIMATE_COLLAPSED_STORAGE_KEY = "pdm.estimateCollapsedPanels";
+  const ESTIMATE_EXPORT_SHEETS = [
+    { key: "summary", label: "测算说明", desc: "方案基本信息、保底参数与核心汇总指标", defaultChecked: true },
+    { key: "priorities", label: "商品优先级与目标", desc: "参与测算商品的优先级、卷烟条码、工业企业、分值、库存与目标设置", defaultChecked: true },
+    { key: "matrix", label: "兑换上限矩阵", desc: "各积分段单户上限矩阵、右侧总上限/消耗积分及底部预计与目标消耗", defaultChecked: true },
+    { key: "products", label: "商品明细", desc: "各品规预计需求、目标、库存、预计占比及单规格全仓需求", defaultChecked: true },
+    { key: "tiers", label: "积分段汇总", desc: "各积分段客户数、总积分、已用/剩余积分与使用率", defaultChecked: true },
+    { key: "warnings", label: "异常与预警", desc: "库存匹配异常、超目标/超库存与末位保底预警清单", defaultChecked: true },
+    { key: "customers", label: "客户明细", desc: "逐户兑换推演明细（客户数较多时生成耗时较长，按需勾选）", defaultChecked: false },
+  ];
+  const ESTIMATE_TAB_LABELS = {
+    products: "商品明细",
+    tiers: "积分段汇总",
+    customers: "客户明细",
+    warnings: "异常与预警",
+  };
   let estimateTermTimer = null;
   let estimateTermAnchor = null;
+
+  function loadEstimateCollapsedPanels() {
+    try {
+      const raw = window.localStorage.getItem(ESTIMATE_COLLAPSED_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed && typeof parsed === "object") {
+        estimateState.collapsedPanels = parsed;
+      }
+    } catch { /* ignore */ }
+  }
+
+  function saveEstimateCollapsedPanels() {
+    try {
+      window.localStorage.setItem(
+        ESTIMATE_COLLAPSED_STORAGE_KEY,
+        JSON.stringify(estimateState.collapsedPanels || {})
+      );
+    } catch { /* ignore */ }
+  }
+
+  function updateEstimateCollapsedMeta() {
+    const detail = estimateState.detail;
+    const summary = estimateState.result?.summary;
+    const allProducts = detail?.products || [];
+    const enabledCount = allProducts.filter((p) => p.enabled).length;
+    const presetLabel =
+      ESTIMATE_PRESETS.find((p) => p.key === estimateState.selectedPreset)?.label ||
+      "自定义方案";
+    const metaMap = {
+      priorities: allProducts.length
+        ? `共 ${allProducts.length} 个商品 · 已启用 ${enabledCount} 个`
+        : "暂无商品",
+      preset: `当前选择：${presetLabel}`,
+      matrix: summary
+        ? `预计消耗 ${formatEstimateBox(summary.total_demand_box)} 箱 · 目标 ${formatEstimateBox(summary.total_target_box)} 箱`
+        : "按积分段配置单户上限",
+      tabs: `当前视图：${ESTIMATE_TAB_LABELS[estimateState.activeTab] || "商品明细"}`,
+    };
+    for (const [key, text] of Object.entries(metaMap)) {
+      const el = document.querySelector(`[data-estimate-collapsed-meta="${key}"]`);
+      if (el) el.textContent = text;
+    }
+  }
+
+  function applyEstimateCollapsedPanels() {
+    for (const panel of els.estimatePanels || []) {
+      const key = panel.dataset.estimatePanel;
+      const collapsed = Boolean(estimateState.collapsedPanels?.[key]);
+      panel.classList.toggle("is-collapsed", collapsed);
+      const toggle = panel.querySelector(`[data-estimate-collapse="${key}"]`);
+      if (toggle) {
+        toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+        const textEl = toggle.querySelector(".estimate-panel-toggle-text");
+        if (textEl) textEl.textContent = collapsed ? "展开" : "收起";
+      }
+    }
+    updateEstimateCollapsedMeta();
+  }
+
+  function toggleEstimatePanel(key, forceCollapsed = null) {
+    if (!key) return;
+    const next =
+      forceCollapsed === null
+        ? !Boolean(estimateState.collapsedPanels?.[key])
+        : Boolean(forceCollapsed);
+    estimateState.collapsedPanels = {
+      ...(estimateState.collapsedPanels || {}),
+      [key]: next,
+    };
+    saveEstimateCollapsedPanels();
+    applyEstimateCollapsedPanels();
+  }
 
   function estimateEl(tag, className = "", text = null) {
     const node = document.createElement(tag);
@@ -11861,6 +12075,9 @@
     openConfirm({ title: "放弃未保存的测算修改？", text: "当前积分测算方案有未保存的修改，继续操作将丢失这些修改。", confirmLabel: "放弃修改", danger: true, action });
     return true;
   }
+  function runEstimateWithDirtyGuard(action) {
+    if (!estimateGuardDirty(action)) action();
+  }
   function estimateReadOnly() { return Boolean(estimateState.detail && estimateState.detail.status === "confirmed"); }
 
   function estimateProductCompare(left, right) {
@@ -11939,8 +12156,9 @@
   function updateEstimateControls() {
     const detail = estimateState.detail;
     const readOnly = estimateReadOnly();
-    const loading = estimateState.saving;
+    const loading = estimateState.saving || estimateState.creating;
     const setD = (el, d) => { if (el) el.disabled = d; };
+    els.estimateNew?.classList.toggle("hidden", !detail);
     setD(els.estimateNew, loading || !(estimateState.context?.can_create ?? false));
     setD(els.estimateDuplicate, loading || !detail);
     setD(els.estimateSave, loading || !detail || readOnly || !estimateState.dirty);
@@ -11959,6 +12177,7 @@
       els.estimateStatusBadge.textContent = detail ? `${detail.status === "confirmed" ? "已定稿" : "草稿"} · V${detail.revision}` : "未选择方案";
     }
     updateEstimateCalcState();
+    updateEstimateCollapsedMeta();
   }
 
   function renderEstimateHeader() {
@@ -12210,6 +12429,12 @@
     const readOnly = estimateReadOnly();
     const products = estimateOrderedProducts(true);
     if (!products.length) { els.estimateProducts.append(estimateEl("div", "estimate-empty", "当前激励期没有启用商品")); return; }
+    const table = estimateEl("div", "estimate-products-table");
+    const header = estimateEl("div", "estimate-product-header");
+    for (const label of ["优先级", "商品名称", "卷烟条码", "工业企业", "本期分值", "当前库存", "目标消耗", "排序", "状态"]) {
+      header.append(estimateEl("span", "", label));
+    }
+    table.append(header);
     let draggingId = null;
     products.forEach((product, index) => {
       const row = estimateEl("div", `estimate-product-row${product.enabled ? "" : " is-disabled"}`);
@@ -12222,8 +12447,11 @@
         const sourceId = draggingId ?? Number(e.dataTransfer.getData("text/plain"));
         if (sourceId && Number(sourceId) !== Number(product.id)) reorderEstimateProduct(Number(sourceId), Number(product.id));
       });
+
+      const priorityCell = estimateEl("div", "estimate-priority-cell");
       const handle = estimateEl("span", "estimate-drag-handle", "⋮⋮");
       handle.draggable = !readOnly;
+      handle.title = "拖动调整优先级";
       handle.addEventListener("dragstart", (e) => {
         if (readOnly) return;
         draggingId = product.id; row.classList.add("is-dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", String(product.id));
@@ -12233,18 +12461,30 @@
         els.estimateProducts.querySelectorAll(".is-drop-target").forEach((n) => n.classList.remove("is-drop-target"));
         draggingId = null;
       });
-      row.append(handle);
-      row.append(estimateEl("span", "estimate-rank", `#${index + 1}`));
+      priorityCell.append(handle, estimateEl("span", "estimate-rank", `#${index + 1}`));
+      row.append(priorityCell);
+
       const nameBox = estimateEl("div", "estimate-product-name");
-      nameBox.append(estimateEl("strong", "", product.name));
-      nameBox.append(estimateEl("small", "", `${product.barcode || "无条码"} · ${product.manufacturer || "未知厂商"}`));
+      const nameStrong = estimateEl("strong", "", product.name);
+      nameStrong.title = product.name || "";
+      nameBox.append(nameStrong);
       row.append(nameBox);
+
+      const codeCell = estimateEl("div", "estimate-product-code", product.barcode || "—");
+      codeCell.title = product.inventory_code
+        ? `条码：${product.barcode || "—"} · 库存编码：${product.inventory_code}`
+        : `条码：${product.barcode || "—"}`;
+      row.append(codeCell);
+
+      const mfrCell = estimateEl("div", "estimate-product-mfr", product.manufacturer || "—");
+      mfrCell.title = product.manufacturer || "—";
+      row.append(mfrCell);
 
       const pointsBox = estimateEl("div", "estimate-row-center");
       const pointsLine = estimateEl("div", "estimate-inline-field");
       const pointsInput = document.createElement("input");
       pointsInput.type = "text"; pointsInput.inputMode = "numeric"; pointsInput.autocomplete = "off";
-      pointsInput.className = "estimate-inline-input"; pointsInput.style.width = "64px";
+      pointsInput.className = "estimate-inline-input"; pointsInput.style.width = "62px";
       pointsInput.value = String(product.points ?? 0); pointsInput.disabled = readOnly;
       pointsInput.addEventListener("focus", () => pointsInput.select());
       pointsInput.addEventListener("change", () => {
@@ -12275,7 +12515,7 @@
         pushEstimateUndo();
         product.target_box = Math.round(value * 1000) / 1000;
         product.target_carton = Number((value * 250).toFixed(6));
-        markEstimateDirty(); recalculateEstimate();
+        markEstimateDirty(); updateEstimateMatrixComputed(); recalculateEstimate();
       });
       targetLine.append(targetInput, estimateEl("small", "", "箱"));
       targetBox.append(targetLine);
@@ -12283,9 +12523,9 @@
       row.append(targetBox);
 
       const moveBox = estimateEl("div", "estimate-move-group");
-      const up = estimateEl("button", "", "↑ 上移"); up.type = "button"; up.disabled = readOnly || index === 0;
+      const up = estimateEl("button", "", "↑"); up.type = "button"; up.title = "上移优先级"; up.disabled = readOnly || index === 0;
       up.addEventListener("click", () => { if (index > 0) reorderEstimateProduct(product.id, products[index - 1].id); });
-      const down = estimateEl("button", "", "↓ 下移"); down.type = "button"; down.disabled = readOnly || index === products.length - 1;
+      const down = estimateEl("button", "", "↓"); down.type = "button"; down.title = "下移优先级"; down.disabled = readOnly || index === products.length - 1;
       down.addEventListener("click", () => { if (index < products.length - 1) reorderEstimateProduct(product.id, products[index + 1].id); });
       moveBox.append(up, down);
       row.append(moveBox);
@@ -12299,8 +12539,9 @@
       });
       enableBox.append(enableBtn);
       row.append(enableBox);
-      els.estimateProducts.append(row);
+      table.append(row);
     });
+    els.estimateProducts.append(table);
   }
 
   function reorderEstimateProduct(sourceId, targetId) {
@@ -12367,6 +12608,7 @@
     if (!products.length || !tiers.length) { els.estimateMatrixWrap.append(estimateEl("div", "estimate-empty", "请先启用商品并配置积分区间")); return; }
     const readOnly = estimateReadOnly();
     const table = estimateEl("table", "estimate-matrix");
+    table.style.minWidth = `${Math.max(680, 120 + products.length * 88 + 224)}px`;
     const thead = document.createElement("thead");
     const headRow = document.createElement("tr");
     headRow.append(estimateEl("th", "sticky-col", "积分段 / 客户"));
@@ -12381,6 +12623,12 @@
       th.append(head);
       headRow.append(th);
     });
+    const capSumTh = estimateEl("th", "estimate-matrix-sum-col estimate-matrix-sum-start", "当前总上限（条）");
+    capSumTh.title = "主值：单户跨品规兑换上限合计（条/户）；小字：该积分段全体客户预计兑换总条数";
+    headRow.append(capSumTh);
+    const ptsSumTh = estimateEl("th", "estimate-matrix-sum-col", "总消耗积分");
+    ptsSumTh.title = "主值：单户按当前上限全额兑换的政策消耗积分（分/户）；小字：该积分段全体客户预计实际消耗积分";
+    headRow.append(ptsSumTh);
     thead.append(headRow);
     table.append(thead);
 
@@ -12399,7 +12647,12 @@
       );
       tierCountEl.dataset.tierCount = String(tier.seq);
       tierCell.append(tierCountEl);
-      tierCell.addEventListener("click", () => { estimateState.activeTab = "tiers"; estimateState.expandedTiers.add(tier.seq); renderEstimateTab(); });
+      tierCell.addEventListener("click", () => {
+        estimateState.activeTab = "tiers";
+        estimateState.expandedTiers.add(tier.seq);
+        toggleEstimatePanel("tabs", false);
+        renderEstimateTab();
+      });
       tierTd.append(tierCell);
       row.append(tierTd);
       for (const product of products) {
@@ -12426,6 +12679,7 @@
           product.caps = product.caps || [];
           product.caps[tierIndex] = Number(raw);
           markEstimateDirty();
+          updateEstimateMatrixComputed();
           recalculateEstimate();
         });
         input.addEventListener("blur", () => {
@@ -12435,6 +12689,7 @@
             product.caps[tierIndex] = 0;
             input.classList.remove("is-invalid");
             markEstimateDirty();
+            updateEstimateMatrixComputed();
             recalculateEstimate();
           }
         });
@@ -12449,20 +12704,51 @@
         td.append(input);
         row.append(td);
       }
+      const capSumTd = estimateEl("td", "estimate-matrix-sum-col estimate-matrix-sum-start");
+      capSumTd.dataset.matrixTierSum = "caps";
+      capSumTd.dataset.tierSeq = String(tier.seq);
+      row.append(capSumTd);
+      const ptsSumTd = estimateEl("td", "estimate-matrix-sum-col");
+      ptsSumTd.dataset.matrixTierSum = "points";
+      ptsSumTd.dataset.tierSeq = String(tier.seq);
+      row.append(ptsSumTd);
       tbody.append(row);
     });
     table.append(tbody);
 
     const tfoot = document.createElement("tfoot");
-    const footRow = document.createElement("tr");
-    footRow.append(estimateEl("td", "sticky-col", "预计消耗（箱）"));
+    const demandRow = document.createElement("tr");
+    demandRow.append(estimateEl("td", "sticky-col", "预计消耗（箱）"));
     for (const product of products) {
       const td = estimateEl("td");
       td.dataset.matrixFoot = "demand";
       td.dataset.productId = String(product.id);
-      footRow.append(td);
+      demandRow.append(td);
     }
-    tfoot.append(footRow);
+    const demandTotalBoxTd = estimateEl("td", "estimate-matrix-sum-col estimate-matrix-sum-start");
+    demandTotalBoxTd.dataset.matrixFootTotal = "demand-box";
+    demandRow.append(demandTotalBoxTd);
+    const demandTotalPtsTd = estimateEl("td", "estimate-matrix-sum-col");
+    demandTotalPtsTd.dataset.matrixFootTotal = "used-points";
+    demandRow.append(demandTotalPtsTd);
+    tfoot.append(demandRow);
+
+    const targetRow = estimateEl("tr", "estimate-matrix-target-row");
+    targetRow.append(estimateEl("td", "sticky-col", "目标消耗（箱）"));
+    for (const product of products) {
+      const td = estimateEl("td");
+      td.dataset.matrixFoot = "target";
+      td.dataset.productId = String(product.id);
+      targetRow.append(td);
+    }
+    const targetTotalBoxTd = estimateEl("td", "estimate-matrix-sum-col estimate-matrix-sum-start");
+    targetTotalBoxTd.dataset.matrixFootTotal = "target-box";
+    targetRow.append(targetTotalBoxTd);
+    const targetAchieveTd = estimateEl("td", "estimate-matrix-sum-col");
+    targetAchieveTd.dataset.matrixFootTotal = "target-achieve";
+    targetRow.append(targetAchieveTd);
+    tfoot.append(targetRow);
+
     table.append(tfoot);
     els.estimateMatrixWrap.append(table);
     updateEstimateMatrixComputed();
@@ -12525,22 +12811,24 @@
   }
 
   function updateEstimateMatrixComputed() {
-    if (!estimateState.detail || !estimateState.result) return;
-    for (const tier of estimateState.detail.tiers || []) {
+    if (!estimateState.detail) return;
+    const products = estimateOrderedProducts(false);
+    const tiers = estimateState.detail.tiers || [];
+    for (const tier of tiers) {
       const countEl = els.estimateMatrixWrap.querySelector(
         `[data-tier-count="${tier.seq}"]`
       );
-      if (!countEl) continue;
       const tierResult = estimateTierResult(tier.seq);
-      countEl.textContent = `${formatPoints(tierResult?.customer_count ?? 0)} 户`;
+      if (countEl && tierResult) {
+        countEl.textContent = `${formatPoints(tierResult.customer_count ?? 0)} 户`;
+      }
     }
-    const products = estimateOrderedProducts(false);
     const maxCaps = new Map();
     for (const product of products) maxCaps.set(Number(product.id), Math.max(1, ...(product.caps || []).map((v) => Number(v || 0))));
     for (const product of products) {
       const pid = Number(product.id);
       const maxCap = maxCaps.get(pid) || 1;
-      for (const tier of estimateState.detail.tiers || []) {
+      for (const tier of tiers) {
         const cell = els.estimateMatrixWrap.querySelector(`td[data-cap-product-id="${pid}"][data-cap-tier-seq="${tier.seq}"]`);
         if (!cell) continue;
         const input = cell.querySelector("input");
@@ -12554,11 +12842,42 @@
         if (input) input.title = `单户政策使用积分：${formatPoints((product.points || 0) * cap)} 分\n段内需求：${formatPoints(tp?.demand_units ?? 0)} 条\n段内使用积分：${formatPoints(tp?.used_points ?? 0)} 分`;
       }
     }
-    for (const cell of els.estimateMatrixWrap.querySelectorAll("[data-matrix-foot]")) {
+    tiers.forEach((tier, tierIndex) => {
+      let policyCaps = 0;
+      let policyPoints = 0;
+      for (const product of products) {
+        const cap = Math.max(0, Number(product.caps?.[tierIndex] ?? 0) || 0);
+        policyCaps += cap;
+        policyPoints += cap * Number(product.points || 0);
+      }
+      const tierResult = estimateTierResult(tier.seq);
+      const capCell = els.estimateMatrixWrap.querySelector(`[data-matrix-tier-sum="caps"][data-tier-seq="${tier.seq}"]`);
+      if (capCell) {
+        capCell.replaceChildren();
+        const wrap = estimateEl("div", "estimate-matrix-sum-cell");
+        wrap.append(estimateEl("strong", "", `${formatPoints(policyCaps)} 条/户`));
+        if (tierResult) {
+          wrap.append(estimateEl("small", "", `全段 ${formatPoints(tierResult.total_demand_units ?? 0)} 条`));
+        }
+        capCell.append(wrap);
+      }
+      const ptsCell = els.estimateMatrixWrap.querySelector(`[data-matrix-tier-sum="points"][data-tier-seq="${tier.seq}"]`);
+      if (ptsCell) {
+        ptsCell.replaceChildren();
+        const wrap = estimateEl("div", "estimate-matrix-sum-cell");
+        wrap.append(estimateEl("strong", "", `${formatPoints(policyPoints)} 分`));
+        if (tierResult) {
+          wrap.append(estimateEl("small", "", `全段 ${formatPoints(tierResult.total_used_points ?? 0)} 分`));
+        }
+        ptsCell.append(wrap);
+      }
+    });
+
+    for (const cell of els.estimateMatrixWrap.querySelectorAll('[data-matrix-foot="demand"]')) {
       const pid = Number(cell.dataset.productId);
       const result = estimateProductResult(pid);
       cell.replaceChildren();
-      if (!result) { cell.textContent = "0"; continue; }
+      if (!result) { cell.textContent = "—"; continue; }
       const wrap = estimateEl("div", "estimate-foot-cell");
       wrap.append(estimateEl("strong", "", formatEstimateBox(result.demand_box)));
       if (result.target_achievement !== null && result.target_achievement !== undefined) {
@@ -12567,6 +12886,57 @@
         wrap.append(small);
       }
       cell.append(wrap);
+    }
+
+    let totalTargetBox = 0;
+    let totalTargetCarton = 0;
+    for (const cell of els.estimateMatrixWrap.querySelectorAll('[data-matrix-foot="target"]')) {
+      const pid = Number(cell.dataset.productId);
+      const product = estimateProductById(pid);
+      const targetBox = Number(product?.target_box || 0);
+      const targetCarton = Number(product?.target_carton || 0);
+      totalTargetBox += targetBox;
+      totalTargetCarton += targetCarton;
+      cell.replaceChildren();
+      const wrap = estimateEl("div", "estimate-foot-cell");
+      wrap.append(estimateEl("strong", "", formatEstimateBox(targetBox)));
+      wrap.append(estimateEl("small", "", `${formatPoints(Math.round(targetCarton))} 条`));
+      cell.append(wrap);
+    }
+
+    const summary = estimateState.result?.summary;
+    const demandTotalBoxEl = els.estimateMatrixWrap.querySelector('[data-matrix-foot-total="demand-box"]');
+    if (demandTotalBoxEl) {
+      demandTotalBoxEl.replaceChildren();
+      const wrap = estimateEl("div", "estimate-foot-cell");
+      wrap.append(estimateEl("strong", "", summary ? `${formatEstimateBox(summary.total_demand_box)} 箱` : "—"));
+      if (summary) wrap.append(estimateEl("small", "", `${formatPoints(summary.total_demand_units ?? 0)} 条`));
+      demandTotalBoxEl.append(wrap);
+    }
+    const usedPtsTotalEl = els.estimateMatrixWrap.querySelector('[data-matrix-foot-total="used-points"]');
+    if (usedPtsTotalEl) {
+      usedPtsTotalEl.replaceChildren();
+      const wrap = estimateEl("div", "estimate-foot-cell");
+      wrap.append(estimateEl("strong", "", summary ? `${formatPoints(summary.total_used_points ?? 0)} 分` : "—"));
+      if (summary) wrap.append(estimateEl("small", "", `使用率 ${formatShare(summary.usage_rate)}`));
+      usedPtsTotalEl.append(wrap);
+    }
+    const targetTotalBoxEl = els.estimateMatrixWrap.querySelector('[data-matrix-foot-total="target-box"]');
+    if (targetTotalBoxEl) {
+      targetTotalBoxEl.replaceChildren();
+      const wrap = estimateEl("div", "estimate-foot-cell");
+      wrap.append(estimateEl("strong", "", `${formatEstimateBox(totalTargetBox)} 箱`));
+      wrap.append(estimateEl("small", "", `${formatPoints(Math.round(totalTargetCarton))} 条`));
+      targetTotalBoxEl.append(wrap);
+    }
+    const targetAchieveEl = els.estimateMatrixWrap.querySelector('[data-matrix-foot-total="target-achieve"]');
+    if (targetAchieveEl) {
+      targetAchieveEl.replaceChildren();
+      const wrap = estimateEl("div", "estimate-foot-cell");
+      const ach = summary?.target_achievement;
+      wrap.append(estimateEl("strong", "", ach === null || ach === undefined ? "—" : formatShare(ach)));
+      wrap.append(estimateEl("small", "", "总体目标占比"));
+      targetAchieveEl.append(wrap);
     }
   }
 
@@ -12587,7 +12957,11 @@
     els.estimateNotice.append(span);
     const btn = estimateEl("button", "", "查看全部预警");
     btn.type = "button";
-    btn.addEventListener("click", () => { estimateState.activeTab = "warnings"; renderEstimateTab(); });
+    btn.addEventListener("click", () => {
+      estimateState.activeTab = "warnings";
+      toggleEstimatePanel("tabs", false);
+      renderEstimateTab();
+    });
     els.estimateNotice.append(btn);
   }
 
@@ -12600,7 +12974,7 @@
   function renderEstimateAll() {
     renderEstimateHeader(); renderEstimateEmptyState(); renderEstimateSummary();
     renderEstimateProducts(); renderEstimateMatrix(); renderEstimateNotice();
-    renderEstimateTab(); updateEstimateControls();
+    renderEstimateTab(); updateEstimateControls(); applyEstimateCollapsedPanels();
   }
 
   function scheduleEstimateRecalc() {
@@ -12673,12 +13047,16 @@
   }
 
   async function createEstimateScenario() {
+    if (estimateState.creating) return;
     if (!estimateState.context?.can_create) { toast("当前周期数据源尚未就绪，无法新建方案", "error", 4200); return; }
+    estimateState.creating = true;
+    updateEstimateControls();
     try {
       const detail = await api("/api/point-estimate/scenarios", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ cycle_id: estimateState.cycleId, name: `${estimateState.context?.cycle?.label || ""} 积分测算` }) });
       await loadEstimateContext(detail.cycle_id, detail.id);
       toast(`已新建方案「${detail.name}」`, "success", 3600);
     } catch (error) { toast(error.message, "error", 5600); }
+    finally { estimateState.creating = false; updateEstimateControls(); }
   }
 
   async function saveEstimate(options = {}) {
@@ -12777,12 +13155,62 @@
     });
   }
 
-  async function exportEstimateScenario() {
+  function closeEstimateExportModal() {
+    els.estimateExportOverlay?.classList.add("hidden");
+  }
+
+  function syncEstimateExportAllCheckbox() {
+    const boxes = Array.from(els.estimateExportList?.querySelectorAll("input[data-export-sheet]") || []);
+    if (els.estimateExportAll) {
+      els.estimateExportAll.checked = boxes.length > 0 && boxes.every((box) => box.checked);
+    }
+    if (els.estimateExportConfirm) {
+      els.estimateExportConfirm.disabled = !boxes.some((box) => box.checked);
+    }
+  }
+
+  function openEstimateExportModal() {
+    if (!estimateState.detail || !els.estimateExportOverlay || !els.estimateExportList) return;
+    els.estimateExportList.replaceChildren();
+    for (const sheet of ESTIMATE_EXPORT_SHEETS) {
+      const label = estimateEl("label", "estimate-export-option");
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = sheet.key;
+      input.checked = Boolean(sheet.defaultChecked);
+      input.dataset.exportSheet = "true";
+      const body = estimateEl("div", "estimate-export-option-body");
+      body.append(estimateEl("strong", "", sheet.label));
+      body.append(estimateEl("small", "", sheet.desc));
+      label.append(input, body);
+      els.estimateExportList.append(label);
+    }
+    syncEstimateExportAllCheckbox();
+    els.estimateExportOverlay.classList.remove("hidden");
+  }
+
+  async function confirmEstimateExport() {
     const detail = estimateState.detail;
     if (!detail) return;
-    if (estimateState.dirty) { const saved = await saveEstimate({ silent: true }); if (!saved) return; }
-    window.location.href = `/api/point-estimate/scenarios/${detail.id}/export`;
-    toast("正在生成积分测算 Excel 文件…", "success", 3200);
+    const boxes = Array.from(els.estimateExportList?.querySelectorAll("input[data-export-sheet]") || []);
+    const selected = boxes.filter((box) => box.checked).map((box) => box.value);
+    if (!selected.length) {
+      toast("请至少选择一个要导出的面板", "error", 3200);
+      return;
+    }
+    closeEstimateExportModal();
+    if (estimateState.dirty) {
+      const saved = await saveEstimate({ silent: true });
+      if (!saved) return;
+    }
+    const params = new URLSearchParams({ sheets: selected.join(",") });
+    window.location.href = `/api/point-estimate/scenarios/${detail.id}/export?${params.toString()}`;
+    toast(`正在生成积分测算 Excel（已选 ${selected.length} 个面板）…`, "success", 3400);
+  }
+
+  async function exportEstimateScenario() {
+    if (!estimateState.detail) return;
+    openEstimateExportModal();
   }
 
   function undoEstimate() {
@@ -12894,6 +13322,7 @@
       button.classList.toggle("active", active);
       button.setAttribute("aria-selected", active ? "true" : "false");
     }
+    updateEstimateCollapsedMeta();
     if (!estimateState.detail) { els.estimateTabContent.replaceChildren(); return; }
     if (estimateState.activeTab === "customers") renderEstimateCustomersTab();
     else if (estimateState.activeTab === "tiers") renderEstimateTiersTab();
@@ -12915,22 +13344,82 @@
     const table = estimateEl("table", "estimate-table");
     const head = estimateEl("thead");
     const headerRow = document.createElement("tr");
-    for (const [label, numeric] of [["商品名称", false], ["预计需求（箱/条）", true], ["与目标差（箱/条）", true], ["与库存差（箱/条）", true], ["使用积分", true], ["使用占比", true], ["独立需求（箱/条）", true]]) headerRow.append(makeEstimateTh(label, numeric));
+    const columns = [
+      ["商品名称", false],
+      ["预计需求（箱/条）", true],
+      ["目标（箱/条）", true],
+      ["库存（箱/条）", true],
+      ["预计占比目标%", true],
+      ["预计占比库存%", true],
+      ["使用积分", true],
+      ["使用占比", true],
+      ["单规格全仓需求（箱/条）", true],
+    ];
+    for (const [label, numeric] of columns) headerRow.append(makeEstimateTh(label, numeric));
     head.append(headerRow); table.append(head);
     const body = estimateEl("tbody");
+    let totalDemandUnits = 0;
+    let totalDemandBox = 0;
+    let totalTargetBox = 0;
+    let totalTargetCarton = 0;
+    let totalStockBox = 0;
+    let totalStockCarton = 0;
+    let totalUsedPoints = 0;
     for (const p of products) {
-      const stockGapUnits = Number(p.demand_units || 0) - Number(p.stock_carton || 0);
+      const demandUnits = Number(p.demand_units || 0);
+      const demandBox = Number(p.demand_box || 0);
+      const targetBox = Number(p.target_box || 0);
+      const targetCarton = Number(p.target_carton || 0);
+      const stockBox = Number(p.stock_box || 0);
+      const stockCarton = Number(p.stock_carton || 0);
+      const usedPoints = Number(p.used_points || 0);
+      totalDemandUnits += demandUnits;
+      totalDemandBox += demandBox;
+      totalTargetBox += targetBox;
+      totalTargetCarton += targetCarton;
+      totalStockBox += stockBox;
+      totalStockCarton += stockCarton;
+      totalUsedPoints += usedPoints;
+      const targetRatio = p.target_achievement;
+      const stockRatio = p.coverage_rate;
       const row = document.createElement("tr");
       row.append(estimateEl("td", "", p.name));
-      row.append(estimateEl("td", "num", `${formatEstimateBox(p.demand_box)} 箱 / ${formatPoints(p.demand_units)} 条`));
-      row.append(estimateEl("td", "num", `${formatEstimateSignedBox(p.gap_target_box)} 箱 / ${formatEstimateSignedUnits(p.gap_target_units)} 条`));
-      row.append(estimateEl("td", "num", `${formatEstimateSignedBox(p.gap_stock_box)} 箱 / ${formatEstimateSignedUnits(stockGapUnits)} 条`));
-      row.append(estimateEl("td", "num", formatPoints(p.used_points)));
+      row.append(estimateEl("td", "num", `${formatEstimateBox(demandBox)} 箱 / ${formatPoints(demandUnits)} 条`));
+      row.append(estimateEl("td", "num", `${formatEstimateBox(targetBox)} 箱 / ${formatPoints(Math.round(targetCarton))} 条`));
+      row.append(estimateEl("td", "num", `${formatEstimateBox(stockBox)} 箱 / ${formatPoints(Math.round(stockCarton))} 条`));
+      const targetRatioTd = estimateEl("td", "num", targetRatio === null || targetRatio === undefined ? "—" : formatShare(targetRatio));
+      if (targetRatio !== null && targetRatio !== undefined) {
+        if (targetRatio > 100.01) targetRatioTd.classList.add("is-ratio-over");
+        else if (targetRatio >= 90) targetRatioTd.classList.add("is-ratio-good");
+      }
+      row.append(targetRatioTd);
+      const stockRatioTd = estimateEl("td", "num", stockRatio === null || stockRatio === undefined ? "—" : formatShare(stockRatio));
+      if (stockRatio !== null && stockRatio !== undefined && stockRatio > 100.01) {
+        stockRatioTd.classList.add("is-ratio-over");
+      }
+      row.append(stockRatioTd);
+      row.append(estimateEl("td", "num", formatPoints(usedPoints)));
       row.append(estimateEl("td", "num", formatShare(p.used_share)));
       row.append(estimateEl("td", "num", `${formatEstimateBox(p.standalone_demand_box)} 箱 / ${formatPoints(p.standalone_demand_units)} 条`));
       body.append(row);
     }
-    table.append(body); scroll.append(table); els.estimateTabContent.append(scroll);
+    table.append(body);
+    const foot = document.createElement("tfoot");
+    const footRow = document.createElement("tr");
+    const sumTargetRatio = totalTargetCarton > 0 ? (totalDemandUnits / totalTargetCarton) * 100 : null;
+    const sumStockRatio = totalStockCarton > 0 ? (totalDemandUnits / totalStockCarton) * 100 : null;
+    footRow.append(estimateEl("td", "", "合计"));
+    footRow.append(estimateEl("td", "num", `${formatEstimateBox(totalDemandBox)} 箱 / ${formatPoints(totalDemandUnits)} 条`));
+    footRow.append(estimateEl("td", "num", `${formatEstimateBox(totalTargetBox)} 箱 / ${formatPoints(Math.round(totalTargetCarton))} 条`));
+    footRow.append(estimateEl("td", "num", `${formatEstimateBox(totalStockBox)} 箱 / ${formatPoints(Math.round(totalStockCarton))} 条`));
+    footRow.append(estimateEl("td", "num", sumTargetRatio === null ? "—" : formatShare(sumTargetRatio)));
+    footRow.append(estimateEl("td", "num", sumStockRatio === null ? "—" : formatShare(sumStockRatio)));
+    footRow.append(estimateEl("td", "num", formatPoints(totalUsedPoints)));
+    footRow.append(estimateEl("td", "num", formatShare(totalUsedPoints > 0 ? 100 : 0)));
+    footRow.append(estimateEl("td", "num", "—"));
+    foot.append(footRow);
+    table.append(foot);
+    scroll.append(table); els.estimateTabContent.append(scroll);
   }
 
   function renderEstimateTiersTab() {
@@ -13161,7 +13650,7 @@
     if (state.module === "estimate" && state.initialized) return;
     pushNavHistory({ key: "estimate", module: "estimate" });
     state.module = "estimate"; state.initialized = true; viewSeq += 1;
-    closeDrawer(); closeConfirm(); closeDateModal(); closeMonthModal(); closeEstimatePresetModal(); hideEstimateTermBubble();
+    closeDrawer(); closeConfirm(); closeDateModal(); closeMonthModal(); closeEstimatePresetModal(); closeEstimateExportModal(); closeClassStatusModal(); hideEstimateTermBubble();
     estimateState.detail = null; estimateState.result = null; estimateState.dirty = false;
     estimateState.undoStack = []; estimateState.activeTab = "products";
     estimateState.selectedPreset = "custom";
@@ -13175,6 +13664,8 @@
 
   function bindEstimateEvents() {
     if (!els.estimateView) return;
+    loadEstimateCollapsedPanels();
+    applyEstimateCollapsedPanels();
     els.estimateCycleSelect?.addEventListener("change", () => {
       const nextId = Number(els.estimateCycleSelect.value);
       if (!nextId || nextId === estimateState.cycleId) return;
@@ -13193,14 +13684,25 @@
       }
       loadEstimateScenario(nextId);
     });
-    els.estimateNew?.addEventListener("click", () => estimateGuardDirty(() => createEstimateScenario()));
-    els.estimateDuplicate?.addEventListener("click", () => estimateGuardDirty(() => duplicateEstimateScenario()));
+    els.estimateNew?.addEventListener("click", () => runEstimateWithDirtyGuard(() => createEstimateScenario()));
+    els.estimateDuplicate?.addEventListener("click", () => runEstimateWithDirtyGuard(() => duplicateEstimateScenario()));
     els.estimateSave?.addEventListener("click", () => saveEstimate());
     els.estimateConfirm?.addEventListener("click", confirmEstimateScenario);
-    els.estimateRefreshSource?.addEventListener("click", () => estimateGuardDirty(() => refreshEstimateSource()));
+    els.estimateRefreshSource?.addEventListener("click", () => runEstimateWithDirtyGuard(() => refreshEstimateSource()));
     els.estimateSyncPriority?.addEventListener("click", syncEstimatePriority);
     els.estimateDelete?.addEventListener("click", deleteEstimateScenario);
     els.estimateExport?.addEventListener("click", exportEstimateScenario);
+    els.estimateExportCancel?.addEventListener("click", closeEstimateExportModal);
+    els.estimateExportConfirm?.addEventListener("click", confirmEstimateExport);
+    els.estimateExportOverlay?.addEventListener("click", (e) => { if (e.target === els.estimateExportOverlay) closeEstimateExportModal(); });
+    els.estimateExportList?.addEventListener("change", syncEstimateExportAllCheckbox);
+    els.estimateExportAll?.addEventListener("change", () => {
+      const checked = Boolean(els.estimateExportAll.checked);
+      for (const box of els.estimateExportList?.querySelectorAll("input[data-export-sheet]") || []) {
+        box.checked = checked;
+      }
+      syncEstimateExportAllCheckbox();
+    });
     els.estimateUndo?.addEventListener("click", undoEstimate);
     els.estimateClearCaps?.addEventListener("click", clearEstimateCaps);
     els.estimateClearColumns?.addEventListener("click", openEstimateColumnPicker);
@@ -13214,13 +13716,22 @@
         box.checked = checked;
       }
     });
+    for (const toggle of els.estimatePanelToggles || []) {
+      toggle.addEventListener("click", () => toggleEstimatePanel(toggle.dataset.estimateCollapse));
+    }
     els.estimatePresetPreview?.addEventListener("click", () => runEstimatePreset(estimateState.selectedPreset));
     els.estimateNameInput?.addEventListener("input", () => {
       if (!estimateState.detail || estimateReadOnly()) return;
       if (els.estimateNameInput.value !== estimateState.detail.name) { estimateState.detail.name = els.estimateNameInput.value; markEstimateDirty(); }
     });
     for (const button of els.estimateTabs || []) {
-      button.addEventListener("click", () => { estimateState.activeTab = button.dataset.estimateTab; renderEstimateTab(); });
+      button.addEventListener("click", () => {
+        estimateState.activeTab = button.dataset.estimateTab;
+        if (estimateState.collapsedPanels?.tabs) {
+          toggleEstimatePanel("tabs", false);
+        }
+        renderEstimateTab();
+      });
     }
     els.estimatePresetCancel?.addEventListener("click", closeEstimatePresetModal);
     els.estimatePresetApply?.addEventListener("click", applyEstimatePreset);
@@ -13233,6 +13744,11 @@
 
   function bindEvents() {
     bindEstimateEvents();
+    els.classStatusCancel?.addEventListener("click", closeClassStatusModal);
+    els.classStatusConfirm?.addEventListener("click", confirmClassStatusModal);
+    els.classStatusOverlay?.addEventListener("click", (e) => {
+      if (e.target === els.classStatusOverlay) closeClassStatusModal();
+    });
     els.sidebarToggle?.addEventListener("click", toggleSidebar);
     els.navBack?.addEventListener("click", navigateBack);
     for (const button of els.moduleButtons) {
@@ -13967,6 +14483,16 @@
         closeDateModal();
       } else if (filterState.open) {
         closeFilterPopover();
+      } else if (
+        els.classStatusOverlay &&
+        !els.classStatusOverlay.classList.contains("hidden")
+      ) {
+        closeClassStatusModal();
+      } else if (
+        els.estimateExportOverlay &&
+        !els.estimateExportOverlay.classList.contains("hidden")
+      ) {
+        closeEstimateExportModal();
       } else if (
         els.estimateColumnsOverlay &&
         !els.estimateColumnsOverlay.classList.contains("hidden")

@@ -512,43 +512,75 @@
         <section id="estimateSummary" class="summary-cards estimate-summary" aria-label="积分测算概览"></section>
         <div id="estimateEmpty" class="estimate-empty hidden"></div>
         <div id="estimateBody" class="estimate-body">
-          <section class="estimate-panel">
+          <section class="estimate-panel" data-estimate-panel="priorities">
             <div class="estimate-panel-head">
               <h3>商品优先级与目标</h3>
               <span class="estimate-panel-hint">分值：分/条 · 库存与目标单位：箱（1 箱 = 250 条）· 可拖动或 ↑↓ 调整优先级</span>
+              <span class="estimate-panel-collapsed-meta" data-estimate-collapsed-meta="priorities"></span>
+              <button class="estimate-panel-toggle" type="button" data-estimate-collapse="priorities" aria-expanded="true">
+                <span class="estimate-panel-toggle-text">收起</span>
+                <span class="estimate-panel-toggle-arrow" aria-hidden="true">▾</span>
+              </button>
             </div>
-            <div id="estimateProducts" class="estimate-products"></div>
+            <div class="estimate-panel-content">
+              <div id="estimateProducts" class="estimate-products"></div>
+            </div>
           </section>
-          <section class="estimate-panel estimate-preset-panel">
+          <section class="estimate-panel estimate-preset-panel" data-estimate-panel="preset">
             <div class="estimate-panel-head">
               <h3>一键预设方案</h3>
               <div class="estimate-preset-selected">当前选择：<strong id="estimatePresetSelectedName">自定义方案</strong></div>
+              <span class="estimate-panel-collapsed-meta" data-estimate-collapsed-meta="preset"></span>
               <button id="estimatePresetPreview" class="btn btn-primary btn-small" type="button">生成预览</button>
+              <button class="estimate-panel-toggle" type="button" data-estimate-collapse="preset" aria-expanded="true">
+                <span class="estimate-panel-toggle-text">收起</span>
+                <span class="estimate-panel-toggle-arrow" aria-hidden="true">▾</span>
+              </button>
             </div>
-            <div id="estimatePresetOptions" class="estimate-preset-options"></div>
+            <div class="estimate-panel-content">
+              <div id="estimatePresetOptions" class="estimate-preset-options"></div>
+            </div>
           </section>
-          <section class="estimate-panel">
+          <section class="estimate-panel" data-estimate-panel="matrix">
             <div class="estimate-panel-head">
               <h3>兑换上限矩阵</h3>
               <span class="estimate-panel-hint">单位：条/户 · 按优先级顺序逐级扣减（理想顺序情景）</span>
+              <span class="estimate-panel-collapsed-meta" data-estimate-collapsed-meta="matrix"></span>
               <div class="estimate-matrix-actions">
                 <span id="estimateCalcState" class="estimate-calc-state"></span>
                 <button id="estimateUndo" class="btn btn-ghost btn-small" type="button">撤销</button>
                 <button id="estimateClearColumns" class="btn btn-ghost btn-small" type="button">清空指定商品列</button>
                 <button id="estimateClearCaps" class="btn btn-ghost btn-small" type="button">清空全部</button>
+                <button class="estimate-panel-toggle" type="button" data-estimate-collapse="matrix" aria-expanded="true">
+                  <span class="estimate-panel-toggle-text">收起</span>
+                  <span class="estimate-panel-toggle-arrow" aria-hidden="true">▾</span>
+                </button>
               </div>
             </div>
-            <div id="estimateMatrixWrap" class="estimate-matrix-wrap"></div>
+            <div class="estimate-panel-content">
+              <div id="estimateMatrixWrap" class="estimate-matrix-wrap"></div>
+            </div>
           </section>
           <div id="estimateNotice" class="estimate-alert-strip hidden"></div>
-          <section class="estimate-tabs-panel">
-            <div class="estimate-tabs" role="tablist">
-              <button class="estimate-tab active" data-estimate-tab="products" type="button" role="tab">商品明细</button>
-              <button class="estimate-tab" data-estimate-tab="tiers" type="button" role="tab">积分段汇总</button>
-              <button class="estimate-tab" data-estimate-tab="customers" type="button" role="tab">客户明细</button>
-              <button class="estimate-tab" data-estimate-tab="warnings" type="button" role="tab">异常与预警</button>
+          <section class="estimate-tabs-panel" data-estimate-panel="tabs">
+            <div class="estimate-tabs-head">
+              <div class="estimate-tabs" role="tablist">
+                <button class="estimate-tab active" data-estimate-tab="products" type="button" role="tab">商品明细</button>
+                <button class="estimate-tab" data-estimate-tab="tiers" type="button" role="tab">积分段汇总</button>
+                <button class="estimate-tab" data-estimate-tab="customers" type="button" role="tab">客户明细</button>
+                <button class="estimate-tab" data-estimate-tab="warnings" type="button" role="tab">异常与预警</button>
+              </div>
+              <div class="estimate-tabs-tools">
+                <span class="estimate-panel-collapsed-meta" data-estimate-collapsed-meta="tabs"></span>
+                <button class="estimate-panel-toggle" type="button" data-estimate-collapse="tabs" aria-expanded="true">
+                  <span class="estimate-panel-toggle-text">收起</span>
+                  <span class="estimate-panel-toggle-arrow" aria-hidden="true">▾</span>
+                </button>
+              </div>
             </div>
-            <div id="estimateTabContent" class="estimate-tab-content"></div>
+            <div class="estimate-panel-content">
+              <div id="estimateTabContent" class="estimate-tab-content"></div>
+            </div>
           </section>
         </div>
       </section>
@@ -931,6 +963,35 @@
       <div class="modal-actions">
         <button id="estimateColumnsCancel" class="btn btn-ghost" type="button">取消</button>
         <button id="estimateColumnsConfirm" class="btn btn-primary" type="button">确认清空</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="estimateExportOverlay" class="modal-overlay hidden">
+    <div class="modal estimate-export-modal" role="dialog" aria-modal="true" aria-labelledby="estimateExportTitle">
+      <h2 id="estimateExportTitle">选择导出 Excel 面板</h2>
+      <p>勾选需要导出的积分测算面板（可单选或多选），未勾选“客户明细”时生成速度更快。</p>
+      <label class="estimate-column-check-all" for="estimateExportAll">
+        <input id="estimateExportAll" type="checkbox">
+        <span>全选 / 取消全选</span>
+      </label>
+      <div id="estimateExportList" class="estimate-column-list"></div>
+      <div class="modal-actions">
+        <button id="estimateExportCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="estimateExportConfirm" class="btn btn-primary" type="button">确认导出</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="classStatusOverlay" class="modal-overlay hidden">
+    <div class="modal class-status-modal" role="dialog" aria-modal="true" aria-labelledby="classStatusTitle">
+      <h2 id="classStatusTitle">调整商品分类状态</h2>
+      <p id="classStatusSubtitle"></p>
+      <div id="classStatusNotice" class="class-status-notice hidden"></div>
+      <div id="classStatusOptions" class="class-status-options" role="radiogroup" aria-labelledby="classStatusTitle"></div>
+      <div class="modal-actions">
+        <button id="classStatusCancel" class="btn btn-ghost" type="button">取消</button>
+        <button id="classStatusConfirm" class="btn btn-primary" type="button">确认调整</button>
       </div>
     </div>
   </div>

@@ -61,7 +61,11 @@ from core.point_estimate_engine import (
     iter_customer_details,
     simulate_customer_steps,
 )
-from core.point_estimate_exporter import build_point_estimate_export
+from core.point_estimate_exporter import (
+    EXPORT_SHEET_LABELS,
+    build_point_estimate_export,
+    parse_export_sheets,
+)
 from core.point_estimate_presets import generate_preset
 from core.point_estimate_storage import (
     PointEstimateConflictError,
@@ -2531,14 +2535,36 @@ def refresh_point_estimate_source(scenario_id: int) -> dict:
 
 
 @app.get("/api/point-estimate/scenarios/{scenario_id}/export")
-def export_point_estimate_scenario(scenario_id: int) -> Response:
+def export_point_estimate_scenario(
+    scenario_id: int,
+    sheets: str | None = Query(None),
+) -> Response:
     try:
+        selected_sheets = parse_export_sheets(sheets)
         detail, customers = _estimate_inputs(scenario_id)
         result = calculate_scenario(detail, customers)
-        content = build_point_estimate_export(detail, result, iter_customer_details(customers, detail))
-    except (NotFoundError, PointEstimateError, EstimateError) as exc:
+        customer_iter = (
+            iter_customer_details(customers, detail)
+            if "customers" in selected_sheets
+            else None
+        )
+        content = build_point_estimate_export(
+            detail,
+            result,
+            customer_iter,
+            selected_sheets=selected_sheets,
+        )
+    except (NotFoundError, PointEstimateError, EstimateError, ValueError) as exc:
         raise _estimate_error(exc) from exc
-    filename = f"积分测算_{detail.get('cycle_label') or detail.get('cycle_id')}_{detail.get('name') or scenario_id}.xlsx"
+    suffix = (
+        f"_{EXPORT_SHEET_LABELS[selected_sheets[0]]}"
+        if len(selected_sheets) == 1
+        else ""
+    )
+    filename = (
+        f"积分测算_{detail.get('cycle_label') or detail.get('cycle_id')}"
+        f"_{detail.get('name') or scenario_id}{suffix}.xlsx"
+    )
     return Response(content=content, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", headers={"Content-Disposition": "attachment; filename*=UTF-8''" + quote(filename)})
 
 
